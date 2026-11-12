@@ -41,7 +41,7 @@ html {
 
 /* 侧边栏全部文字压深色（浅底深字） */
 [data-pane="sidebar"],
-[data-pane="sidebar"] * {
+[data-pane="sidebar"] *:not(pre, pre *, code, code *) {
   color: #2e2a26 !important;
 }
 [data-pane="sidebar"] a {
@@ -67,8 +67,11 @@ html {
   background-size: cover !important;
   background-position: center !important;
 }
+/* ⚠ 必须排除 code / pre 子树：shiki 高亮是【行内 style="color:var(--shiki-token-*)"】，
+   而行内样式压不过 author 的 !important ⇒ 一条 `*` 就会把「所有语言」的语法高亮全部刷平
+   （2026-11-12 用户报「代码块高亮全没了」）。:not() 里的复杂选择器是现代浏览器支持的。 */
 [data-pane="conversation"],
-[data-pane="conversation"] * {
+[data-pane="conversation"] *:not(pre, pre *, code, code *) {
   color: #f2e8d5 !important;
 }
 [data-pane="conversation"] a {
@@ -152,7 +155,6 @@ html {
   --dsw-specific-sidebar-fill: rgba(240, 236, 228, 0.45);
 }
 
-
 /* commit hash 黑底白字 chip（nS98la_buildRevision） */
 [data-pane="sidebar"] [class*="buildRevision"] {
   background: #2e2a26 !important;
@@ -160,7 +162,6 @@ html {
   border-radius: 4px;
   padding: 1px 6px;
 }
-
 
 /* 整个消息流一个毛玻璃面板（不再逐条分裂；区别于设置里的全屏背景模糊滑块） */
 [data-dsh-part="scrollport"] {
@@ -170,7 +171,6 @@ html {
 [data-dsh-part="message-row"] {
   background: transparent !important;
 }
-
 
 /* 修正：毛玻璃面板加在对话框容器（data-dsh-part="dialog"），不是整个 scrollport */
 [data-dsh-part="scrollport"] {
@@ -271,12 +271,10 @@ header[class*="_header"] {
   border-radius: 14px;
 }
 
-
 /* 新会话按钮：字色提亮（同 commit hash chip 的 #f2e8d5，暗背景对比度不足看不清） */
 [data-pane="sidebar"] [class*="newSession"] {
   color: #f2e8d5 !important;
 }
-
 
 /* ---------- 会话正文宽度手柄（resize-handle）：静止可见 + hover 高对比 ----------
    背景：官方宽度手柄（`.widthHandle`，带 data-side / data-width-handle）静止态完全透明，
@@ -328,7 +326,6 @@ header[class*="_header"] {
   );
 }
 
-
 /* ---------- 引用预览（quote preview）：navia 的「引语」语汇（2026-11-11） ----------
    上游 0.2.2 新增 QuotePreview（草稿与已发送共用；ui-primitives/src/QuotePreview.tsx）：
      [data-quote-preview]       外层 span，含引号 svg（fill: currentColor）；
@@ -355,4 +352,56 @@ header[class*="_header"] {
 [data-quote-preview-text],
 [data-quote-popover] {
   color: #cdd68d !important;
+}
+
+
+
+/* ---------- 归档会话：官方有 _archived 修饰类，但本皮肤的 !important 把它压掉了（2026-11-12）----------
+   查证（导出 HTML）：官方侧栏给归档行加的是【类名修饰符】——`<hash>_sessionRow <hash>_archived`
+   （本次实测 4 行带它），官方自己的样式只做一件事：
+     `.sessionRow._archived .title` 上的 `color: var(--dsw-alias-label-caption)`
+   而本皮肤为了「浅底深字」写了一条 `[data-pane="sidebar"] *` 上的 `color: #2e2a26 !important`，
+   它把官方的 caption 色一起压掉 ⇒ 归档行与在用的看起来一模一样（用户圈图点名）。
+   ⇒ 不去烘 session id（那是错的：状态在 workspace.json 里，CSS 读不到，且会漂移），
+     而是按官方语义用【类名子串】接回来，并用 opacity 而不是 color ——
+     opacity 不在上面那条 !important 的射程内，也不会被皮肤后续规则误伤。
+   锚点：data-dsh-responsive-part="sidebar-entry" 是官方语义属性，class*="_archived" 抗哈希前缀漂移。 */
+[data-dsh-responsive-part="sidebar-entry"][class*="_archived"] {
+  opacity: 0.5;
+}
+[data-dsh-responsive-part="sidebar-entry"][class*="_archived"]:hover,
+[data-dsh-responsive-part="sidebar-entry"][class*="_archived"]:focus-within {
+  opacity: 0.85;
+}
+
+
+/* ---------- 语义色回收：皮肤的 !important 白字压制把官方的红绿一起压掉了（2026-11-12）----------
+   两类都中招，机制同「归档会话压暗」那次：
+     · 侧栏页脚的用量卡：官方给 [data-peak="off"] 绿 / [data-peak="on"] 红
+       （`--dsw-alias-state-success-primary` / `-error-primary`，点也是 currentColor）；
+     · 会话里的「已编辑 N 个文件」卡：官方 `_added` 绿 / `_deleted` 红。
+   我们那两条 `[data-pane="…"] *` 上的 `color: … !important` 把它们一起压平了。
+   修法：用更高特异性的选择器 + !important 把语义色接回来（不是新配色，是恢复官方意图）。
+   锚点：data-peak 是插件自己写的稳定属性；_added/_deleted 走类名子串（抗哈希前缀）。
+   ⚠ 这两条必须带 [data-pane="sidebar"] 前缀：上面那条压制规则加了 :not(pre, pre *, code, code *)，
+     :not() 会按【最具体参数】计特异性（pre * = 0,0,2）⇒ 那条从 (0,1,0) 升到 (0,1,2)，
+     裸 [data-peak] (0,1,0) 就压不住了（2026-11-12 实测：暗绿变回墨色）。 */
+[data-pane="sidebar"] [data-peak="off"] {
+  /* 侧栏是浅底，官方那个 token 是暗主题的亮绿（#22c55e，在 #e8e2da 上只有 1.8:1）⇒ 写死浅底专用的深绿 */
+  color: #0b6b34 !important;  /* 5.15:1（#e8e2da）/ 5.54:1（玻璃面） */
+}
+[data-pane="sidebar"] [data-peak="on"] {
+  color: #b42318 !important;  /* 5.11:1；同样取自官方亮色兜底 */
+}
+/* 圆点用的 background: currentColor，但皮肤那条 `*` 上的 color !important 会把圆点自身也刷成墨色
+   ⇒ 实测 dot = rgb(46,42,38) 而不是绿。这里把继承权还给徽章自己。 */
+[data-peak="off"] [class*="peakDot"],
+[data-peak="on"] [class*="peakDot"] {
+  color: inherit !important;
+}
+[data-changed-files] [class*="_added"] {
+  color: var(--dsw-alias-state-success-primary, #22c55e) !important;
+}
+[data-changed-files] [class*="_deleted"] {
+  color: var(--dsw-alias-state-error-primary, #f25a5a) !important;
 }
