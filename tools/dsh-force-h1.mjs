@@ -2,11 +2,18 @@
 //   （DSH 的传输层缓解补丁；名字沿用旧名，改文件名要动 NODE_OPTIONS 注入与
 //     dsh_instance_env.py 的 _OWN_PRELOADS 多处，不值得）。
 //
-// 两条钉子为什么在同一个 preload：它们都在给运营商链路兜底，且都作用于
-//   undici 的全局 dispatcher —— 分成两个 preload 只会互相覆盖。
+// 三条钉子为什么在同一个 preload：它们都在给运营商链路兜底，且都作用于
+//   undici 的全局 dispatcher —— 分成多个 preload 只会互相覆盖。
 //   ① allowH2:false —— H2 会话复用会把一次 TLS 抖动放大成整条连接报废。
 //   ② connect.family=4 —— 中移动的 IPv6 路径到 Cloudflare 是建连黑洞
 //      （实测出现 UND_ERR_CONNECT_TIMEOUT）。见下方构造处的实测数据。
+//   ③ 出口路由（2026-11-04 加）—— 按 host 决定走 IPv4 还是走代理，
+//      配置在 启动器配置和日志/当前配置.toml 的 [provider_egress] 表。
+//      空表 / 缺表 / 解析失败 ⇒ 全部直连，行为与只有 ①② 时等价。
+//      ⚠️ 绝不能用标准 HTTP(S)_PROXY 变量实现同一件事：上游
+//      @deepseek-ai/dsh-http-proxy 一装上就会 setGlobalDispatcher 覆盖这里
+//      （install.ts:213），而它的 Agent 没有 allowH2:false ⇒ ①②③ 一起丢。
+//      只要不启用标准代理变量，它的 policy 是 none，不碰 dispatcher（install.ts:181）。
 //
 // 为什么需要：undici v8 起 allowH2 默认 true（官方 v7→v8 迁移文档确认）。
 //   H2 session 一旦因一次 TLS 抖动被销毁，undici 会【继续复用它】→ 之后每一发
@@ -110,6 +117,79 @@ function readMode() {
   return { mode: 'on', modeSource: 'default' }
 }
 
+// ── 出口路由：按 host 决定走 IPv4 还是走代理（③）─────────────────
+// 配置源：启动器配置和日志/当前配置.toml 的 [provider_egress] 表，形如
+//   [provider_egress]
+//   "opencode.ai" = { mode = "ipv4" }
+//   "opencode.ai" = { mode = "proxy", url = "http://127.0.0.1:8999" }
+// 为什么读文件而不读环境变量：DSH 会净化子进程环境（tools/dsh_instance_env.py），
+//   env 到不了 MCP 子进程；文件路径固定，谁都能读 —— 与 h1-mode 同一理由。
+// 失败策略：表缺失 / 全注释 / 解析失败 ⇒ 空表（等价于「全部直连 + IPv4」）；
+//   非法条目逐条记日志，不静默吞掉。
+const KNOWN_FIELDS = new Set(['egress', 'url', 'ipv4'])
+
+function readEgressRoutes(configFile = `${REPO}/启动器配置和日志/当前配置.toml`) {
+  const out = new Map()
+  let text
+  try {
+    text = readFileSync(configFile, 'utf8')
+  } catch {
+    return out
+  }
+  const section = text.match(/^\[provider_egress\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)
+  if (!section) return out
+  const line = /^[ \t]*"?([A-Za-z0-9._-]+)"?[ \t]*=[ \t]*\{([^}]*)\}/gm
+  let m
+  while ((m = line.exec(section[1])) !== null) {
+    const host = m[1].toLowerCase()
+    const body = m[2]
+    // 字段表：egress 必填；url 仅 egress="proxy" 必填；ipv4 默认 true。
+    // 解析内联表里的每个 key = value；未识别的字段必须告警 —— 这样以后加字段时
+    // 旧代码会报 egress-route-unknown-field，而不是静默失效。
+    const fields = new Map()
+    for (const pair of body.split(',')) {
+      const kv = pair.match(/^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.+?)[ \t]*$/)
+      if (kv === null) continue
+      fields.set(kv[1], kv[2].replace(/^"(.*)"$/, '$1'))
+    }
+    for (const key of fields.keys()) {
+      if (!KNOWN_FIELDS.has(key)) log({ event: 'egress-route-unknown-field', host, field: key })
+    }
+    const egress = fields.get('egress')
+    const url = fields.get('url')
+    const ipv4Raw = fields.get('ipv4')
+    if (ipv4Raw !== undefined && ipv4Raw !== 'true' && ipv4Raw !== 'false') {
+      log({ event: 'egress-route-rejected', host, reason: 'ipv4 must be true|false' })
+      continue
+    }
+    const ipv4 = ipv4Raw === undefined ? true : ipv4Raw === 'true'
+    // TOML 正式禁止重复键（tomllib 会 Cannot overwrite a value，启动器直接起不来）。
+    // preload 这一层仍按「后者覆盖」处理以与 Node 语义一致，但必须留痕，不静默。
+    const put = (value) => {
+      if (out.has(host)) log({ event: 'egress-route-duplicate', host })
+      out.set(host, value)
+    }
+    if (egress === 'direct') {
+      put({ egress, ipv4 })
+    } else if (egress === 'proxy' && url !== undefined && /^https?:\/\//.test(url)) {
+      put({ egress, url, ipv4 })
+    } else {
+      log({ event: 'egress-route-rejected', host, reason: 'egress must be direct|proxy; proxy needs an http(s) url', egress: egress ?? null })
+    }
+  }
+  return out
+}
+
+/** 代理 URL 脱敏：只留 scheme//host:port，抹掉可能存在的 user:pass。 */
+function redactProxyUrl(raw) {
+  try {
+    const u = new URL(raw)
+    return `${u.protocol}//${u.host}`
+  } catch {
+    return '(invalid)'
+  }
+}
+
 const argv = process.argv.slice(0, 3)
 const { mode, modeSource } = readMode()
 
@@ -142,15 +222,56 @@ if (mode === 'off') {
     //   所以它是「不解析 AAAA」而非「解析了但不用」——这是与
     //   --dns-result-order=ipv4first 的本质区别（后者只改排序，
     //   Happy Eyeballs 照样会去试 IPv6）。
-    const agent = new found.mod.Agent({ allowH2: false, connect: { family: 4 } })
+    // ── ③ 出口路由（2026-11-04）──────────────────────────────────
+    // 空表 ⇒ 走 connect.family=4 分支，与改动前行为等价。
+    // 非空 ⇒ 换成 factory：undici 对每个 origin 首次建连时调一次；
+    //   命中表且 mode=proxy 的用 ProxyAgent（隧道），其余用 Pool（直连+IPv4）。
+    //   Agent 级 allowH2:false 随 opts 传给 factory（agent.js:91），
+    //   所以 ProxyAgent 拿到 allowH2:false ⇒ HTTP1 connector（proxy-agent.js:253）。
+    const routes = readEgressRoutes()
+    const agentOptions = routes.size === 0
+      ? { allowH2: false, connect: { family: 4 } }
+      : {
+          allowH2: false,
+          factory(origin, passed) {
+            const u = new URL(origin)
+            const route = routes.get(u.host.toLowerCase()) ?? routes.get(u.hostname.toLowerCase())
+            if (route !== undefined && route.egress === 'proxy') {
+              return new found.mod.ProxyAgent({
+                ...passed,
+                uri: route.url,
+                allowH2: false,
+                // ipv4 在这里只作用于「连代理那一段」（proxyTls）；
+                // 隧道内到端点的 DNS 由代理侧解析，客户端管不到。
+                ...(route.ipv4 ? { proxyTls: { family: 4 } } : {}),
+              })
+            }
+            // 未列出的 host 默认直连 + IPv4；显式 ipv4=false 则不约束连接族。
+            const family = route === undefined || route.ipv4 ? 4 : undefined
+            return new found.mod.Pool(origin, {
+              ...passed,
+              ...(family === undefined ? {} : { connect: { ...(passed.connect ?? {}), family } }),
+            })
+          },
+        }
+    const agent = new found.mod.Agent(agentOptions)
     found.mod.setGlobalDispatcher(agent)
+    const egress = [...routes.entries()].map(([host, r]) => ({
+      host, egress: r.egress, ipv4: r.ipv4, ...(r.url ? { proxy: redactProxyUrl(r.url) } : {}),
+    }))
     globalThis.__DSH_H1__ = {
-      mode, modeSource, forced: true, resolvedFrom: found.from, ipv4Only: true,
+      mode, modeSource, forced: true, resolvedFrom: found.from, ipv4Only: true, egress,
     }
     log({
       event: 'force-h1', applied: true, mode, modeSource, argv,
-      dshVersion: activeVersion(), resolvedFrom: found.from, ipv4Only: true,
+      dshVersion: activeVersion(), resolvedFrom: found.from, ipv4Only: true, egress,
     })
-    console.error(`[dsh-force-h1] 已强制 HTTP/1.1 + IPv4-only pid=${process.pid}`)
+    const egressNote = egress.length === 0
+      ? ''
+      : '；出口路由 ' + egress.map((e) => e.host + '→' + (e.egress === 'proxy' ? e.proxy : 'direct') + (e.ipv4 ? '' : '(ipv6-allowed)')).join(', ')
+    console.error(`[dsh-force-h1] 已强制 HTTP/1.1 + IPv4-only pid=${process.pid}` + egressNote)
   }
 }
+
+// 仅供测试直接调用解析器（preload 通过 --import 加载，导出不产生副作用）。
+export { readEgressRoutes, redactProxyUrl }

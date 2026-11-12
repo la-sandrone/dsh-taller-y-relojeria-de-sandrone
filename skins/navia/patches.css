@@ -4,6 +4,22 @@
       显式加会双重前缀导致全部规则失效
    ============================================================ */
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   ★ 可调控件（只改这一段就够了）
+   ───────────────────────────────────────────────────────────────────────────
+   --navia-paper-alpha   正文「纸面」不透明度（毛玻璃面板的底色浓度）
+       0.45 = 现状（壁纸透得多，像毛玻璃卡；好看但长文有照片高光/纹理在动）
+       0.60 = 轻度阅读模式
+       0.68 = 阅读模式（推荐给长文：技术讨论 + 看资料做决定）
+       0.80 = 接近实色（最像纸，最不像壁纸）
+   ⚠ 字体 / 行长 / 行高**不在这里** —— 那些是跨皮肤的排版本体，
+     归字体补丁 dsh-suigintou-ui-patches（lib/client.js 顶部的 TYPE_* 旋钮）。
+      本文件只管「这个皮肤长什么样」，不管「字怎么排」。
+   ═══════════════════════════════════════════════════════════════════════════ */
+html {
+  --navia-paper-alpha: 0.64;
+}
+
 /* ---------- 侧边栏：竖版珍珠灰白底图 + 深色文字 ---------- */
 [data-dsh-frame] [data-pane="sidebar"] {
   background-color: #e8e2da !important;
@@ -64,7 +80,7 @@
 
 /* ---------- 主区托底：滚动区/消息行半透明（不 blur，图保持清晰） ---------- */
 [data-dsh-part="scrollport"] {
-  background: rgba(24, 20, 14, 0.5) !important;
+  background: rgba(24, 20, 14, var(--navia-paper-alpha, 0.45)) !important;
 }
 [data-dsh-part="message-row"] {
   background: rgba(24, 20, 14, 0.38) !important;
@@ -149,7 +165,7 @@
 /* 整个消息流一个毛玻璃面板（不再逐条分裂；区别于设置里的全屏背景模糊滑块） */
 [data-dsh-part="scrollport"] {
   /* backdrop-filter: blur(12px) !important; */
-  background: rgba(24, 20, 14, 0.45) !important;
+  background: rgba(24, 20, 14, var(--navia-paper-alpha, 0.45)) !important;
 }
 [data-dsh-part="message-row"] {
   background: transparent !important;
@@ -162,14 +178,14 @@
 }
 [data-dsh-part="dialog"] {
   backdrop-filter: blur(8px) !important;
-  background: rgba(24, 20, 14, 0.45) !important;
+  background: rgba(24, 20, 14, var(--navia-paper-alpha, 0.45)) !important;
   border-radius: 12px;
 }
 
 /* 消息流整块毛玻璃面板（锚点：flow 容器 pRcS0G_column[data-chat-flow]，不再逐条分裂） */
 [data-chat-flow] {
   /* backdrop-filter: blur(12px) !important; */
-  background: rgba(24, 20, 14, 0.45) !important;
+  background: rgba(24, 20, 14, var(--navia-paper-alpha, 0.45)) !important;
   border-radius: 12px;
 }
 
@@ -310,4 +326,33 @@ header[class*="_header"] {
     var(--navia-handle-hot) calc(var(--dsh-width-handle-pointer-y, 50%) + 12px),
     transparent calc(var(--dsh-width-handle-pointer-y, 50%) + 52px)
   );
+}
+
+
+/* ---------- 引用预览（quote preview）：navia 的「引语」语汇（2026-11-11） ----------
+   上游 0.2.2 新增 QuotePreview（草稿与已发送共用；ui-primitives/src/QuotePreview.tsx）：
+     [data-quote-preview]       外层 span，含引号 svg（fill: currentColor）；
+                                上游给色 --dsw-alias-state-business-primary = 本皮肤 #a8842c
+     [data-quote-preview-text]  摘录本体（max-width: min(80%, 300px) + ellipsis 截断）
+     [data-quote-popover]       仅当被截断时才出现的 hover 全文弹层（portal 到 body）
+     data-removable / [data-composer-quote]  只出现在 composer（可编辑引文，hover 换成 ×）
+   两个问题让上游色到不了眼睛：
+     ① 本文件上面那条 [data-pane="conversation"] * 上的 color: #f2e8d5 !important 直接命中
+        摘录 span —— !important 与特异性无关，.source 上的 color: inherit 被压死 ⇒ 引文渲染成
+        正文 cream，与普通文字零区别（"引用"只剩位置线索）；
+     ② 即便放行 #a8842c，它在「0.45 深面板叠橄榄金壁纸」（底 ≈ #464430~#574821）上只有
+        2.55–2.87:1，远低于 WCAG AA 4.5 —— 上游色在本皮肤底色上本身就不可读。
+   ⇒ 另立引文色 #cdd68d（橄榄黄，取壁纸橄榄系）：同底 5.78–6.51:1 ✓、弹层 10.4:1 ✓，
+     且与正文 cream(#f2e8d5)、链接金(#e8c76a)、品牌金(#a8842c) 三者都能区分。
+   三处同色是刻意的：hover 一展开若变回近白，读起来就像换了个东西。
+   写法三条：
+     · 必须 !important，且必须打在【摘录 span 自己身上】——父级染色传不下来，
+       因为上面那条 * 规则是直接命中 span 的；
+     · 色值写字面量：本文件其余规则一律如此，且全站只这三处引用，抽 token 收益为零；
+     · 不要改 skin.css 的 --dsw-alias-state-business-primary —— 它还被按钮/选中态共用。
+   锚点全是上游语义属性（不是 CSS Module 哈希类名），上游改类名不受影响。 */
+[data-quote-preview],
+[data-quote-preview-text],
+[data-quote-popover] {
+  color: #cdd68d !important;
 }

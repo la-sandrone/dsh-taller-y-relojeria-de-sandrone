@@ -3,6 +3,27 @@
 **研究时间**：2026-09-12
 **目标**：① `http://localhost/dsh` → `http://localhost:9007` ② 现有 Directory Listing 里加 dsh 入口
 **状态**：**仅研究，未实施**（等指令）
+**最后校正**：2026-11-08（见下方更正块）
+
+---
+
+> ⚠️ **2026-11-08 更正 —— 影响 §2.1 / §2.4 / §2.6 的结论**
+>
+> 本文写于 2026-09-12，当时 DSH 是 **0.1.1**。那版代码里「API 基址 = `location.origin`」成立，
+> 所以「子路径形状做不到」是对的 —— **但它只对 ≤0.1.x 成立**。
+>
+> 从 **0.2.1-rc.2** 起（`v0.2.1-rc.2` 与 `v0.2.2-rc.1` 两个检出代码一致），客户端已改成**文档相对路由**：
+>
+> - `packages/client/connection/src/client/rpc.ts:48` —— `const route = ${channel}/${endpoint}`.slice(1)`，
+>   源码注释：「the channel key is absolute; a page posts the **document-relative** form」
+> - `packages/client/connection/src/client/socket.ts:61` —— `document.baseURI`
+> - `packages/client/connection/src/browser-auth.ts:281` —— `location: './'`
+>
+> 全仓搜索 `resolveBase` / `location.origin`（`packages/client/connection/src`）**零命中**。
+> **⇒ `http://<host>/dsh/` 这种子路径形状现在是官方支持的部署形态**
+> （依据：`docs/user/guide/public-deployments.zh.md`「代理必须做什么」明写 `/ui/api/...` 必须以 `/api/...` 抵达）。
+>
+> 新增 **§2.4 方案 D**。原文保留不改：**「当时为什么判错」本身是资料**，但结论以更正与方案 D 为准。
 
 ---
 
@@ -122,6 +143,12 @@ function resolveBase(): string {
 
 > 注意反直觉点：`apps/web/vite.config.ts:149` 是 `base: './'`，**静态资源是相对路径**（对子路径友好），
 > 但**运行时 API 不是**——两套机制，别被前者骗了。
+
+> **📍 更正（2026-11-08）**：本节只对 DSH **≤0.1.x** 成立。0.2.1-rc.2 起 `rpc.ts` 已改成
+> `route = ${channel}/${endpoint}`.slice(1)` 的**文档相对**形式，
+> `resolveBase()` / `location.origin` 在当前两个检出里已不存在。
+> 因此「墙 1」在 ≥0.2.1-rc.2 上**不成立**，路径挂载可行 —— 见 §2.4 方案 D。
+> 下文「墙 2 / 墙 3」的结论**仍然成立**。
 
 #### 墙 2 — 认证 cookie 名绑定 Host
 
@@ -251,13 +278,65 @@ Apache 侧 —— **用 `<If>` 而不是第二个 `<VirtualHost>`**：
 
 Apache 什么都不配。§1.3① 已实测 Windows 侧可直达 9007。列表里加个链接即可。
 
-#### 三方案对照
+#### 方案 D — 子路径挂载 `http://<host>/dsh/`（**0.2.1-rc.2+ 新增，路径形状终于可行**）
+
+前提：DSH ≥ 0.2.1-rc.2（客户端用 `document.baseURI` + 相对 `api/...`，见顶部更正块）。
+
+浏览器地址：**`http://mywsl.test/dsh/`**（名字指到 DSH 所在那台机器；NAT 下的取名见
+`部署/启动器绑定地址与远程访问砖.md` 末节）
+
+dsh 侧（两个 flag）：
+
+```bash
+pnpm dsh web --port 9007 \
+  --public-url http://mywsl.test/dsh/ \
+  --trusted-host mywsl.test \
+  --no-open
+```
+
+**三条硬性 + 一条建议**：
+
+| # | 要求 | 缺了会怎样 |
+|---|---|---|
+| 硬 1 | **`/dsh` → `/dsh/` 必须 301** | 少一个尾斜杠 → `document.baseURI` 少一层 → `api/x` 解析成 `http://host/api/x` → **404** |
+| 硬 2 | 剥前缀 + `ProxyPreserveHost On` | 不剥 → DSH 收不到 `/api`；不保 Host → 栅栏 403 |
+| 硬 3 | `--trusted-host mywsl.test`（**不带端口**） | 浏览器发的 `Host: mywsl.test` 不在接受集合 → **每个 `/api` 都 403** |
+| 建议 | `--public-url` | 不致命，但打印的启动 URL 与 `DSH_WEB_URL` 会是 `127.0.0.1:9007` |
+
+```apache
+<If "%{HTTP_HOST} == 'mywsl.test'">
+    ProxyPreserveHost On
+    ProxyRequests Off
+    RewriteEngine On
+    # 硬 1：裸挂载补斜杠，不能省
+    RewriteRule ^/dsh$ /dsh/ [R=301,L]
+    # WebSocket 升级（dsh 的 API Gateway 有 WS mux）
+    RewriteCond %{HTTP:Upgrade} =websocket [NC]
+    RewriteRule ^/dsh/(.*)$ ws://127.0.0.1:9007/$1 [P,L]
+    ProxyPass        /dsh/ http://127.0.0.1:9007/
+    ProxyPassReverse /dsh/ http://127.0.0.1:9007/
+</If>
+```
+
+**为什么不需要 §2.3 那套**：`mod_substitute` 的结论仍然成立（产物里没有可替换锚点），
+但方案 D **不需要改产物** —— 前缀是浏览器按 `document.baseURI` 自己加上去的，服务端根本不知道它的存在。
+
+**不要做的两件事**：
+
+1. 不要中间人改包伪造 `Host` 或改写请求 —— 那直接拆掉 Host 栅栏
+   （`api-request-trust.ts` 头注释：「Host is the one header rebinding cannot forge」），
+   把一道真门换成一道自欺的门；
+2. 不要把整站 `/api` 也 `ProxyPass` 过去 —— 浏览器永远不会对 origin 根的 `/api` 发请求，
+   那样做只会白白制造 §2.5 说的命名空间冲突。**只在 `/dsh/` 下剥前缀即可。**
+
+#### 方案对照（A/B/C 是 0.1.x 时代的结论；D 为 0.2.1-rc.2+ 新增）
 
 | | 地址栏最终 | 改 Apache | 改 dsh | 风险 | 认证 |
 |---|---|---|---|---|---|
 | **A** | `dsh.localhost/` | `<If>` 块 | +1 flag | 低（`<If>` 无 vhost 劫持） | 首访带 token，之后免 |
 | **B** | `localhost:9007/` | 1 行 | 无 | 极低 | 同 C |
 | **C** | `localhost:9007/` | 无 | 无 | 无 | 同上 |
+| **D** | `mywsl.test/dsh/` | `<If>` 块 + 剥前缀 | +2 flag | 低（靠那条 301 兜底） | 同 A |
 
 ### 2.5 附带发现：`/dsh` 命名空间不干净
 
@@ -267,10 +346,14 @@ Apache 指令优先级 **`Alias`/`ScriptAlias` > `ProxyPass`**，且若 `<D盘>:
 
 ### 2.6 关于"必须是 `localhost/dsh`"
 
-技术上只剩**改 dsh 前端基址**一条路（把 `resolveBase()` 从 `location.origin` 改成可由 `globalThis` 注入的基址）。
-好消息：dsh 自带注入机制（`packages/host/webserver/src/injections.ts` 的 `webserver/index-inject`，
-支持 `{kind:'global'}` → 渲染成 `<script>globalThis[name]=value</script>`），
-所以**上游改造是干净的、有官方钩子的**——但那是改源码，升级要重新打，我不建议，要真做先说。
+**（2026-11-08 更正）** 上面这条只对 ≤0.1.x 成立：0.2.1-rc.2 起前端改用 `document.baseURI` + 相对路由，
+`/dsh/` 子路径**无需改源码**即可挂载（方案 D），`resolveBase()` 在当前两个检出里已不存在。
+**改前端基址这条路不用走了。** 以下为当时（0.1.1）的推理，仅存档：
+
+> 技术上只剩**改 dsh 前端基址**一条路（把 `resolveBase()` 从 `location.origin` 改成可由 `globalThis` 注入的基址）。
+> 好消息：dsh 自带注入机制（`packages/host/webserver/src/injections.ts` 的 `webserver/index-inject`，
+> 支持 `{kind:'global'}` → 渲染成 `<script>globalThis[name]=value</script>`），
+> 所以**上游改造是干净的、有官方钩子的**——但那是改源码，升级要重新打，我不建议，要真做先说。
 
 ---
 
@@ -353,6 +436,6 @@ Apache 指令优先级 **`Alias`/`ScriptAlias` > `ProxyPass`**，且若 `<D盘>:
 | 产物锚点 | `grep location.origin / "/api"` | **0 / 0**（两个 bundle） |
 | sourcemap | 解析 `index-*.js.map` | 25 sources，**无 connection** |
 | API 路径 | `api-path.ts` | `API_PATH='/api'`，服务端 prefix 注册 |
-| 基址来源 | `client/rpc.ts:108` | `location.origin`（不含路径） |
+| 基址来源 | `client/rpc.ts:108` | `location.origin`（不含路径）**← 0.1.1 的结论；≥0.2.1-rc.2 已改为相对路由，见 §2.1 更正** |
 | 信任 flag | `web-app/startup.ts:56` | `--trusted-host <authority...>` 官方支持 |
 | cookie 密钥 | `dsh-domus/.credentials.yaml` | 存在，格式匹配 |

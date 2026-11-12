@@ -15,7 +15,7 @@
   ],
   "accent": "#a8842c",
   "order": 68,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "contributes": {
     "stylesheet": "skin.css",
     "patches": "patches.css",

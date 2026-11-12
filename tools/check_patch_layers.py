@@ -22,6 +22,8 @@
 用法：
   python3 tools/check_patch_layers.py                      # 检查本机全部 profile
   python3 tools/check_patch_layers.py --profile web
+  python3 tools/check_patch_layers.py --home ~/deepseek-harness/dsh-domus-X
+        # 显式指定 home（不指定则读 启动器配置和日志/当前配置.toml 的 version）
   python3 tools/check_patch_layers.py --extra /path/to/cordis.patch.yml
         # 把某个候选文件当作 home 级层加进来试算（不落盘、只读）
 退出码：0 = 无冲突；1 = 有冲突（可直接接在启动命令前做门禁）
@@ -35,7 +37,50 @@ from pathlib import Path
 
 import yaml
 
-DSH_HOME = Path(os.environ.get("DSH_HOME", Path.home() / "deepseek-harness" / "dsh-domus-0.1.5-rc.2"))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LAUNCHER_CONF = REPO_ROOT / "启动器配置和日志" / "当前配置.toml"
+
+
+def _home_from_launcher_conf() -> Path | None:
+    """从启动器配置推出当前 home 目录。
+
+    `version` 去掉**一个**前导 v 再拼 `home_prefix` —— 与 start-web.py 同口径。
+    那份 toml 是人写机读的唯一真相源，所以这里读它，而不是猜目录名。
+    """
+    if not LAUNCHER_CONF.is_file():
+        return None
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11
+        return None
+    try:
+        with LAUNCHER_CONF.open("rb") as fh:
+            conf = tomllib.load(fh)
+    except Exception as exc:  # TOMLDecodeError 是 ValueError 子类；读不了就退回历史默认值并告警
+        print(f"⚠️  读不了 {LAUNCHER_CONF}：{exc}")
+        return None
+    version = conf.get("version")
+    prefix = conf.get("home_prefix", "dsh-domus")
+    if not isinstance(version, str) or not version:
+        return None
+    return REPO_ROOT / f"{prefix}-{version.removeprefix('v')}"
+
+
+def _resolve_home(cli_home: str | None = None) -> Path:
+    """home 目录解析顺序：--home > DSH_HOME > 启动器配置 > 历史默认值（并告警）。"""
+    if cli_home:
+        return Path(cli_home).expanduser().resolve()
+    env = os.environ.get("DSH_HOME")
+    if env:
+        return Path(env).expanduser().resolve()
+    from_conf = _home_from_launcher_conf()
+    if from_conf is not None:
+        return from_conf
+    print("⚠️  无法从 --home / DSH_HOME / 启动器配置 推出 home —— 回落到历史默认值 0.1.5-rc.2（大概率已不存在）")
+    return Path.home() / "deepseek-harness" / "dsh-domus-0.1.5-rc.2"
+
+
+DSH_HOME: Path = _resolve_home()
 
 
 class DshLoader(yaml.SafeLoader):
@@ -169,10 +214,14 @@ def check_one(profile_dir: Path, extras: list[Path]) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--home", help="home 目录（默认读启动器配置的 version，再退回 DSH_HOME）")
     ap.add_argument("--profile", help="只检查该 profile（默认全部）")
     ap.add_argument("--extra", action="append", default=[],
                     help="额外层文件（可多次），按 home 级之后叠加试算")
     args = ap.parse_args()
+
+    global DSH_HOME
+    DSH_HOME = _resolve_home(args.home)
 
     prof_root = DSH_HOME / "profiles"
     if not prof_root.is_dir():

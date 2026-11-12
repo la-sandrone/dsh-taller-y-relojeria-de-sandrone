@@ -59,3 +59,36 @@ archive_ttl_days = 7
 #     并让中继指向已死的 quick tunnel → 手机看到 Cloudflare 1033（2026-10-27 实测）。
 [proxy_overrides]
 DSH_RELAY_PROXY = "http://127.0.0.1:8999"
+
+# ── 供应商出口路由（tools/dsh-force-h1.mjs 的 ③）────────────────────
+# 按 host 决定「这一个供应商」走 IPv4 还是走代理。**空表 / 整段注释 =
+# 全部直连 + 全局 IPv4**（也就是今天的默认行为）。
+#
+# 与 [proxy_overrides] 的区别：那个注入的是**组件专用环境变量**，由组件自己读；
+# 本表由 preload 直接读文件，在 undici 的全局 dispatcher 层按 origin 分叉，
+# 所以能只影响一个供应商，不碰 MCP / 搜索 / 中继。
+#
+# 为什么不用 HTTPS_PROXY 实现：上游 @deepseek-ai/dsh-http-proxy 一启用就会
+# setGlobalDispatcher 覆盖 preload 装的 dispatcher，H1 与 IPv4 会一起丢
+# （见 用户笔记/部署/2026-11-04-Node强制IPv4与代理实测否决.md 第八节）。
+#
+# 参数表（目前已知字段；一个 host 一条记录，字段即正交维度）：
+#   字段      取值                默认        作用
+#   egress    "direct" | "proxy"  "direct"    出口选哪条
+#   url       http(s)://…         （无）      仅 egress = "proxy" 时必填；SOCKS 不支持
+#   ipv4      true | false        true        连接族。direct 时作用于「到端点的连接」；
+#                                             proxy 时作用于「连代理那一段」
+#                                             （隧道内的 DNS 由代理侧解析，客户端管不到）
+#
+# 未识别的字段会记 egress-route-unknown-field 并保持该 host 直连 ——
+# 以后加新维度时，旧代码会告警而不是静默失效。
+#
+# 启用 proxy 的判据（2026-11-04 实测 127.0.0.1:8999：20 次失败 10 次，不合格）：
+#   /zen/go 连发 20 次，失败率 < 5% 且冷启动 < 1.5 s。
+#
+[provider_egress]
+# 直连 + 强制 IPv4（现役）：
+"opencode.ai" = { egress = "direct", ipv4 = true }
+# 改走代理时，把上面那行换成下面这行（不要两行同时留：TOML 不允许重复键）：
+#"opencode.ai" = { egress = "proxy", url = "http://127.0.0.1:8999", ipv4 = true }
+"api.deepseek.com" = { egress = "direct", ipv4 = true }

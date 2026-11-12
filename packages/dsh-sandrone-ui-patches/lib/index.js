@@ -24,9 +24,10 @@ const ROUTE_PREFIX = '/api/dsh-sandrone-ui-patches/fonts'
 /** 对外暴露的字体：URL 末段 -> 包内相对路径（相对本文件所在的 lib/）。 */
 const FONTS = {
   'source-serif-4-var-roman.woff2': '../font/SourceSerif4Variable-Roman.woff2',
+  'source-serif-4-var-italic.woff2': '../font/SourceSerif4Variable-Italic.woff2',
 }
 
-/** 启动时读一次并缓存：426 KB 常驻，换每请求零 IO 与稳定 ETag。 */
+/** 启动时读一次并缓存：Roman 427 KB + Italic 328 KB 常驻，换每请求零 IO 与稳定 ETag。 */
 const LOADED = new Map()
 for (const [urlName, rel] of Object.entries(FONTS)) {
   const body = readFileSync(new URL(rel, import.meta.url))

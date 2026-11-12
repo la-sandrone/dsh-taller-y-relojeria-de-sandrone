@@ -17,7 +17,25 @@ window.__ModuleLoader__.load({
 		//var CODE_FAMILY = "'Fira Code', '仿宋', 'FangSong', serif";
 		//var SERIF_FAMILY = "'Source Serif 4 Display','Source Serif 4','仿宋', 'FangSong','思源宋体', 'Noto Serif CJK SC', serif";
 		var CODE_FAMILY = "'Fira Code', '仿宋', 'FangSong','思源宋体', 'Noto Serif CJK SC',monospace";
-		var SIDEBAR_FAMILY = "'思源宋体', 'Source Han Serif SC', 'Noto Serif CJK SC', 'Source Serif 4 Display', 'Times New Roman', serif";
+		var SIDEBAR_FAMILY = "'Source Serif 4 Display', 'Times New Roman','思源宋体', 'Source Han Serif SC', 'Noto Serif CJK SC',  serif";
+		// ── 排版旋钮（★ 改这里就够了；跨皮肤生效，与配色无关）────────────────────────
+		// 为什么在这一包而不在皮肤里：字体、行长、行高是「排版本体」，任何皮肤下都该成立。
+		// 皮肤只留自己的观感旋钮（如 navia 的「纸面不透明度」→ 阅读模式）。
+		var TYPE_MEASURE_CHARS = 42;     // 正文每行最大【字数】（0 = 关闭）。按 --dsh-content-font-size 换算成 px，
+		                                 // 所以标题/代码块与正文同宽；写 em 的话 h2 会按自己的字号算出更宽的一列。
+		var TYPE_LINE_HEIGHT = 1.78;     // 正文行高倍数（unitless ⇒ 随字号自动跟随；CLReq 行距 50–100%）
+		var TYPE_MEASURE_CENTER = true;  // 居中（false = 左对齐，右侧留白）
+		var TYPE_TABLE_CHARS = 42;       // 表格上限【字数】。默认 42 = 与正文同宽同列（最整齐）；
+		                                 // 宽表嫌挤就调到 56（1.33×）或 64（1.5×）——通栏是另一种病：
+		                                 // 列被拉散、行距被撑开，一眼就歪。
+		// 中文强调字面：楷（传统三体之一）。霞鹜文楷作本机兜底，SimKai 之后。
+		var EMPHASIS_CJK = "'楷体', KaiTi, 'LXGW WenKai', '霞鹜文楷', 'STKaiti'";
+		// 中文粗体/标题字面：思源宋体（可变 wght 200-900 ⇒ 700/600 是真实例，不是合成）。
+		var STRONG_CJK = "'Noto Serif SC', 思源宋体, 'Source Han Serif SC', 'Noto Serif CJK SC', 宋体, SimSun";
+		var HEADING_CJK = STRONG_CJK;
+		var EMPHASIS_FAMILY = "'Source Serif 4 VF', 'Times New Roman', " + EMPHASIS_CJK + ", '仿宋', 'FangSong', serif";
+		var STRONG_FAMILY = "'Source Serif 4 VF', 'Times New Roman', " + STRONG_CJK + ", '仿宋', 'FangSong', serif";
+		var HEADING_FAMILY = STRONG_FAMILY;
 		// ── 侧栏字体简写 token 重算（2026-10-09 v2：修 font: 简写漏网）────────────
 		// ui-theme 把字族**烘进**了 --dsw-font-* 简写 token，例如
 		//   --dsw-font-xxs-12: 12px/18px var(--dsw-font-family);
@@ -49,7 +67,7 @@ window.__ModuleLoader__.load({
 		var BANNER_LINE_RATIO = 1.2222222222222222;      // 22/18
 
 		var FONT_CSS = [
-			"/* ── 随包可变字体（Source Serif 4 Variable / Roman / woff2 全量 426,716 B）────────────",
+			"/* ── 随包可变字体（Source Serif 4 Variable / Roman 426,716 B + Italic 328,300 B）──────",
 			"   由 host 半区 lib/index.js 的前缀路由提供。URL 前缀刻意含完整包名，便于公开导出脚本",
 			"   字面替换（/api/dsh-sandrone-ui-patches/fonts/ -> …/dsh-sandrone-ui-patches/fonts/）。",
 			"   为什么不走别的路：内嵌进 bundle 会让它 +570 KB；借皮肤 assets 是 no-store，417 KB",
@@ -66,6 +84,26 @@ window.__ModuleLoader__.load({
 			"  src: url('/api/dsh-sandrone-ui-patches/fonts/source-serif-4-var-roman.woff2') format('woff2');",
 			"  font-weight: 200 900;",
 			"  font-style: normal;",
+			"  font-display: swap;",
+			"}",
+			"/* ── 真斜体（2026-11-11）：同一家族名下的第二个字面 ─────────────────────",
+			"   为什么必须有这一段：上面那条 @font-face 只声明 font-style: normal，而 Firefox 在",
+			"   家族内找不到 italic 字面时会【合成倾斜】—— 把 Roman 机械剪切约 11°（实测 shear",
+			"   0.20；TNR 的真斜体是 0.25）。两张对照图里「TNR 的斜体比 Source 好看」这个判断，",
+			"   实际比的是「设计出来的斜体」对「机械剪切」，不是两个设计的高下。",
+			"   ★ 家族名照用 Source Serif 4 VF：浏览器按 font-style 自动选面，",
+			"     --dsw-font-*-italic 那批 token 一行都不用改。",
+			"   ★ 同一轮廓技术：Roman 是 CFF2（OTF 口径），所以这份斜体也取 VAR/…Italic.otf",
+			"     转 woff2（fontTools 4.68 + brotli），表结构逐项对齐（CFF2 在、glyf/gvar 不在）；",
+			"     不用 TTF 版 —— 那会让正体与斜体落在两套轮廓渲染路径上。",
+			"   ★ 轴与覆盖面对齐：wght 200-900 + opsz 8-60，cmap 918（Roman 919），",
+			"     所以 font-optical-sizing: auto 在斜体上照样工作。",
+			"   体积 328,300 B（Roman 426,716 B），同样 immutable 缓存 + 内容哈希 ETag。 */",
+			"@font-face {",
+			"  font-family: 'Source Serif 4 VF';",
+			"  src: url('/api/dsh-sandrone-ui-patches/fonts/source-serif-4-var-italic.woff2') format('woff2');",
+			"  font-weight: 200 900;",
+			"  font-style: italic;",
 			"  font-display: swap;",
 			"}",
 			":root {",
@@ -301,6 +339,67 @@ window.__ModuleLoader__.load({
 			"  text-overflow: clip !important;",
 			"  white-space: normal !important;",
 			"  word-break: break-all !important;",
+			"}",
+			"/* ── 排版（跨皮肤）：中文强调 / 粗体 / 标题的字面 + 行长 + 行高（2026-11-12）──────────",
+			"   为什么在这一包而不在皮肤里：这些是【排版本体】，与皮肤配色无关，必须跨皮肤成立。",
+			"   锚点只用 [data-chat-flow]（消息流容器）：此前写成三选一并集，其中 data-conversation-content",
+			"   与 data-pane=conversation 都是**输入框的祖先**，于是居中/行长把 composer 里的 Lexical 段落也",
+			"   一起收了进去（2026-11-12 实录：输入框里的字被居中挤歪）⇒ 改窄到只包消息流。",
+			"   ① 中文强调：中文排版传统没有斜体 —— 强调靠换字面，与 cTeX/xeCJK 的 \\emph 一致",
+			"      （西文斜、中文落楷体）。font-synthesis-style: none 掐掉 CJK 合成倾斜，不碰 weight。",
+			"      它顺带治好了「斜体难看」的真因：Source Serif 曾只有 Roman，斜体是浏览器机械剪切。",
+			"   ② 中文粗体：仿宋只有 Regular，700 全靠合成（笔画涂胖）⇒ 换思源宋体真字重。",
+			"   ③ 中文标题：书籍式取宋体；中文层级主要靠字面而非字号（21→19→18 在方块字上读不出差别）。",
+			"      text-wrap: balance 治末行孤字；不加 letter-spacing（方块字加字距像排版事故）。",
+			"   ④ 行长 measure：官方没有宽度 token（skin-center 的 official-tokens-v1.json 无此条目），",
+			"      只能上规则。42em ≈ 42 汉字，落在 CLReq 的 17–48 字区间（Latin 侧 45–90 字符）。",
+			"      pre/code 不封顶 —— 代码块要横向空间。",
+			"   ⑤ 行高：官方 token 是 calc(24px + delta) —— 加法 ⇒ 字号越大行高比例越小（18px 只剩 1.56）。",
+			"      改 unitless 倍数随字号跟随。为什么不在 :root 重算 token：--dsw-font-markdown-base 是",
+			"      font: 简写，在 :root 解析时 --dsh-content-font-size 还是默认值（真值以内联样式落在 body），",
+			"      重算会冻在 14px —— 同一课在下方 SIDEBAR_FONT_TOKENS 那里已经吃过。 */",
+			"[data-chat-flow] em,",
+			"[data-chat-flow] i {",
+			"  font-family: " + EMPHASIS_FAMILY + " !important;",
+			"  font-synthesis-style: none !important;",
+			"}",
+			"[data-chat-flow] strong,",
+			"[data-chat-flow] b {",
+			"  font-family: " + STRONG_FAMILY + " !important;",
+			"}",
+			"[data-chat-flow] h1,",
+			"[data-chat-flow] h2,",
+			"[data-chat-flow] h3,",
+			"[data-chat-flow] h4,",
+			"[data-chat-flow] h5,",
+			"[data-chat-flow] h6 {",
+			"  font-family: " + HEADING_FAMILY + " !important;",
+			"  text-wrap: balance;",
+			"}",
+			"/* 正文列：measure + 【居中】——只封顶不居中的话，右边会空出一条无法解释的白，",
+			"   读起来像排版事故（2026-11-12 用户点名）。",
+			"   代码块（data-code-wrap 是带 banner 的整张卡，pre 是其正文）一并纳入：",
+			"   不然它会自己随面板拉伸，和上面的居中文本列对不齐。",
+			"   li 不单独封顶：它跟 ul/ol 走，给列表项封顶会把行首标记挤歪。",
+			"   box-sizing 必须跟着 border-box：ul 的 padding-inline-start 是 40px，",
+			"   用 content-box 时外框会 = 列宽 + 40，右边缘就戳出居中列（实测 796 vs 756）。",
+			"   表格走下面那条独立上限（比正文宽 1.33 倍），不跟正文同宽。 */",
+			"/* 表格：独立上限 + 居中。上游 .md-table-wide 用 !important 把宽度定成 100%-16px（通栏），",
+			"   所以这里也必须 !important 才压得住；max-width 优先于 width，不必改它的 width。",
+			"   margin 同理：它写了 margin-left: 0 !important。 */",
+			"[data-chat-flow] :is(table, [class*=\"md-table-wide\"]) {",
+			"  max-width: calc(" + TYPE_TABLE_CHARS + " * var(--dsh-content-font-size, 14px)) !important;",
+			"  margin-left: auto !important;",
+			"  margin-right: auto !important;",
+			"}",
+			"[data-chat-flow] :is(p, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, [data-code-wrap], pre) {",
+			"  max-width: calc(" + TYPE_MEASURE_CHARS + " * var(--dsh-content-font-size, 14px)) !important;",
+			"  margin-left: " + (TYPE_MEASURE_CENTER ? "auto" : "0") + " !important;",
+			"  margin-right: " + (TYPE_MEASURE_CENTER ? "auto" : "0") + " !important;",
+			"  box-sizing: border-box !important;",
+			"}",
+			"[data-chat-flow] :is(p, li) {",
+			"  line-height: " + TYPE_LINE_HEIGHT + " !important;",
 			"}"
 		].join("\n");
 
