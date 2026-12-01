@@ -41,7 +41,7 @@ html {
 
 /* 侧边栏全部文字压深色（浅底深字） */
 [data-pane="sidebar"],
-[data-pane="sidebar"] *:not(pre, pre *, code, code *) {
+[data-pane="sidebar"] *:where(:not(pre, pre *, code, code *)) {
   color: #2e2a26 !important;
 }
 [data-pane="sidebar"] a {
@@ -69,9 +69,13 @@ html {
 }
 /* ⚠ 必须排除 code / pre 子树：shiki 高亮是【行内 style="color:var(--shiki-token-*)"】，
    而行内样式压不过 author 的 !important ⇒ 一条 `*` 就会把「所有语言」的语法高亮全部刷平
-   （2026-11-12 用户报「代码块高亮全没了」）。:not() 里的复杂选择器是现代浏览器支持的。 */
+   （2026-11-12 用户报「代码块高亮全没了」）。
+   ⚠ 必须写成 `*:where(:not(…))`：`:where()` 的特异性为 0，压制规则仍是 (0,1,0)；
+     若直接写 `*:not(…)`，`:not()` 会按最具体参数（pre * = 0,0,2）把它抬到 (0,1,2)，
+     于是引用色 / 链接色 / 侧栏输入框色等一整批 (0,1,0)~(0,1,1) 的规则全被反超
+     （2026-11-12 实录：引用特殊色被挤没）。 */
 [data-pane="conversation"],
-[data-pane="conversation"] *:not(pre, pre *, code, code *) {
+[data-pane="conversation"] *:where(:not(pre, pre *, code, code *)) {
   color: #f2e8d5 !important;
 }
 [data-pane="conversation"] a {
@@ -256,17 +260,24 @@ html {
   padding-top: 32px;
 }
 
-/* conversation header：高强度毛玻璃（blur16 + 0.82 + 圆角）。
-   注意：backdrop-filter 会劫持本容器内 fixed 后代的包含块（2026-09-02
-   composerStack bug 同族机制）。header 不在滚动容器内，不会撑出滚动溢出；
-   仅潜在风险为 header 内按钮 tooltip 显示错位——已观察确认无碍，保留毛玻璃。
-   若日后 header 内浮层出现错位，移除本规则的 backdrop-filter 即可。
+/* conversation header：0.82 深色底 + 圆角（**不含毛玻璃**）。
+   ★ backdrop-filter 已移除（2026-11-20 实测）：它会让 <header> 成为一个层叠上下文，
+   把 header 内**就地下拉**（session 头「更多操作」菜单、拆分按钮下拉…）的 z-index:100
+   关进它自己里面。这些菜单是跨过 header 下沿、往消息区展开的 ⇒ 下沿以下那几行被
+   .D2JaSq_body 的纸面板（[data-dsh-part="scrollport"] 与 [data-chat-flow] 各 64%）
+   盖住：**既变灰、也收不到点击**（点下去只会触发菜单的「点外面关闭」，表现成"点不了"）。
+   取证：同一张截图里，「复制会话为 Markdown」文字像素 = rgb(242,232,213)（满色），
+   下面两行只有 rgb(52,48,40)；亮度突变正好落在 header 的 border-bottom 通栏细线上。
+   ⚠ 官方 .D2JaSq_header 自身没有任何 position / z-index / filter —— 就地下拉能浮起来
+   全靠「header 不构成层叠上下文」。⇒ 任何给 header 加 backdrop-filter / filter /
+   opacity<1 / transform / containment 的写法都会重新点亮这个 bug。
+   ★ 「抬 z-index 保住 blur」是假解法：header 一旦浮到消息层之上，它背后只剩壁纸，
+     blur 看不出来，反而会把满高的列宽手柄（z-index:0）在 header 那几十 px 里盖住。
    ⚠ 2026-09-26 换锚（0.1.7）：旧锚 data-dsh-responsive-part="conversation-header" 由
    dsh-web-all 的 shim 运行时打标，0.1.7 下该 shim 已整体失锚（实测该属性取值只剩
    sidebar-toggle / sidebar-entry / code / composer）→ 改为锚官方 slot + header 标签。 */
 [data-slot="conversation.header"] header,
 header[class*="_header"] {
-  backdrop-filter: blur(16px) !important;
   background: rgba(24, 20, 14, 0.82) !important;
   border-radius: 14px;
 }

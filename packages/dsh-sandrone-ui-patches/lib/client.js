@@ -417,8 +417,81 @@ window.__ModuleLoader__.load({
 			document.head.appendChild(tag);
 		}
 
+
+		// ── 引用悬停补丁（2026-11-12）：官方 QuotePreview 只在【引文被裁断】时才挂 HoverCard
+		//    （clip 判据：source.scrollWidth > source.clientWidth）。短引文没被裁断 ⇒ 悬停什么都不出，
+		//    但用户看不出「是没引到」还是「引了但不弹」，观感不一致。这里对**未被裁断**的引文补一个
+		//    轻量浮层（被裁断的交给官方，避免双弹）。
+		function installQuoteHover() {
+			if (typeof document === "undefined") return;
+			if (window.__dshQuoteHoverInstalled === true) return;
+			window.__dshQuoteHoverInstalled = true;
+
+			var tip = null;
+			function ensureTip() {
+				if (tip !== null && tip.isConnected) return tip;
+				tip = document.createElement("div");
+				tip.setAttribute("data-dsh-quote-hover", "");
+				tip.style.cssText = [
+					"position:fixed", "z-index:2147483000", "max-width:360px", "max-height:50vh",
+					"overflow:auto", "padding:8px 10px", "border-radius:8px",
+					"background:rgba(26,22,16,0.96)", "color:#f2e8d5",
+					"border:1px solid rgba(232,199,106,0.35)",
+					"box-shadow:0 8px 24px rgba(0,0,0,0.45)",
+					"font-size:14px", "line-height:1.5", "white-space:pre-wrap",
+					"overflow-wrap:anywhere", "pointer-events:none"
+				].join(";");
+				document.body.appendChild(tip);
+				return tip;
+			}
+
+			function hide() { if (tip !== null) tip.style.display = "none"; }
+
+			function show(chip) {
+				var src = chip.querySelector("[data-quote-preview-text]");
+				if (src === null) return;
+				if (src.scrollWidth > src.clientWidth) return;
+				var text = src.textContent === null ? "" : src.textContent.trim();
+				if (text === "") return;
+				var box = ensureTip();
+				box.textContent = text;
+				box.style.display = "block";
+				var rect = chip.getBoundingClientRect();
+				var height = box.offsetHeight;
+				var width = box.offsetWidth;
+				var top = rect.top - height - 8;
+				if (top < 8) top = rect.bottom + 8;
+				var left = rect.left;
+				if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
+				if (left < 8) left = 8;
+				box.style.top = top + "px";
+				box.style.left = left + "px";
+			}
+
+			document.addEventListener("pointerover", function (event) {
+				var target = event.target;
+				if (!(target instanceof Element)) return;
+				var chip = target.closest("[data-quote-preview]");
+				if (chip === null) { hide(); return; }
+				show(chip);
+			}, true);
+			document.addEventListener("pointerout", function (event) {
+				var target = event.target;
+				if (!(target instanceof Element)) return;
+				if (target.closest("[data-quote-preview]") !== null) hide();
+			}, true);
+			document.addEventListener("scroll", hide, true);
+			document.addEventListener("keydown", function (event) {
+				if (event.key === "Escape") hide();
+			}, true);
+		}
+		installQuoteHover();
+
 		// cordis plugin shape: the loader calls apply() on the entry's exports.
-		exports.apply = injectFontCss;
+		exports.apply = function () {
+			injectFontCss();
+			installQuoteHover();
+		};
 		// immediate injection (idempotent) — runs at materialization, before apply.
 		injectFontCss();
 

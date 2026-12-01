@@ -147,6 +147,7 @@ cloudflared tunnel --url http://127.0.0.1:9007 \
 - **第二层是可替换的认证模块**，唯一职责是把"自定义认证"翻译成那一条判据。
 - 现成先例是 **PAM**（`pam_*` 模块 → `PAM_SUCCESS`）与 **SSPI / LSA 认证包**（宿主动态加载 DLL，调 `SpLsaModeInitialize` 拿函数指针表）。
 - DSH 里第一层**已经有了**（`remoteAccess.decide({principal, action, resources})`，0.2.1 起，deny-by-default）；缺的只是**判据的生产者**——`connection.admit()` 里 principal 写死为 `owner`，且 `admit` 在 `waterfall('connection/request')` **之前**，插件只能额外拒绝、不能建立身份。
+  - **（2026-11-22 更新）生产者已补**：0.2.3-alpha.1 开了 connection.authentication.register(provider)，provider 直接返回 PeerScope；但 admit() 里的 isTrustedRequest()（Host/Origin 栅栏）**仍在最前面** ⇒ 门还是得 --trusted-host。详见 升级/DSH-0.2.3-alpha.1-连接鉴权接缝-勘察.md。
 
 ## A2 · 四条不变量
 

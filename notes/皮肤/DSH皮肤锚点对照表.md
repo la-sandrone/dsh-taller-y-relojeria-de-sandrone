@@ -5,6 +5,44 @@
 > **可信度**：索引摘要级（话题 4 的三阶段过程在索引里已写得较细）。需要精确 CSS 文本时回原文件。
 > **生成时间**：2026-09-11
 
+## 🧱 先分层：DOM 里每个锚点都有「生产者」，不同层来源不同（2026-11-12 补）
+
+> **口径**：见到陌生 `data-*` 或类名，先判断它属于哪一层，再决定去查哪里。
+> 三层互不隶属——核心换版不影响插件锚点，插件换版不影响核心锚点，别混着推断。
+
+| 层 | 典型锚点 | 生产者 | 去哪查 |
+|---|---|---|---|
+| **① 核心 React 组件** | `data-quote-preview`、`data-quote-preview-text`、`data-text-interaction-source`、`data-changed-files`、`_markdown_*`、`_sessionRow` | `原始代码研究/<版本>/packages/client/*`、`packages/session/*` | 组件源码（`*.tsx`）+ 对应 `.module.css` |
+| **② 第三方插件** | `data-peak`、`data-dsh-part="peak-status"`、`data-dsh-plugin="usage"`、`_added`/`_deleted`（deliverables 卡内） | `profiles/web/node_modules/@linxin666/*`、`@deepseek-ai/dsh-client-ui-deliverables` 等 | 插件包 `lib/client.js` + 导出 HTML 里的 `<style data-plugin-css>` |
+| **③ skin-center 兼容层** | `data-dsh-skin`、`data-dsh-surface`、`data-dsh-part`（shell 区域）、`data-dsh-skin-layer`、`data-dsh-plugin` | `@linxin666/dsh-client-ui-skin-center`（compat adapter，见 `contracts/semantic-attrs-v1.md`） | 契约文件 + 该包的 `transformSkinCss` |
+
+**为什么类名不能硬编码**：`_quote_at713_1` 这类名字是**构建期**由 lightningcss 的
+`cssModules: { pattern: "[hash]_[local]" }` 生成的（`packages/client/tsdown.client.ts` 的 `dsh-css-modules-inline` 插件），
+`at713` 会随构建变化 ⇒ 皮肤/补丁一律用 `[class*="_局部名"]` 子串匹配；`data-*` 属性则是源码里写死的，可以直锚。
+
+## 🔧 UI 是怎么被编译出来的（读编译器比读 DOM 有信息量）
+
+**① 每个 client 包 → tsdown client preset**（`packages/client/tsdown.client.ts`）：
+
+- `.module.css` 被 `dsh-css-modules-inline` 拦成虚拟模块，用 **lightningcss** `transform(..., cssModules: { pattern: "[hash]_[local]" }, minify: true)` 处理；
+- 产物**不是独立 .css 文件**，而是 `styleInjectionModule(...)`：CSS 文本 + `classMap` 直接**内联进 JS**，运行时插 `<style data-plugin-css="…">`；
+- 相对 `url()` 由 `assets.urlRewrite` 在构建期重写成包资产地址（对应 `docs/web-styling.md` 第 23 条）。
+
+**② 外壳应用 → Vite**（`apps/web/vite.config.ts`）：
+
+- workspace 包按 **built lib 产物**消费（各自 package.json exports）；
+- **插件包根本不进这张图**：它们是运行时 bundle，经 client module system 载入；
+- `node:module` 被 alias 到 `src/node-module-stub.ts`，且 `process.versions.node` 被钉成 `"0.0.0"` ——
+  让 vendored loader 的 `fromInternal()` 两个分支都不走、返回 `undefined`，由 **shell boot 在 import 插件入口前注入 `loader.internal`**。
+
+**③ 运行时入口**：`window.__ModuleLoader__.load({ id, factory })`（本工作区插件的 `lib/client.js` 第一行就是这个）。
+
+**推论（排查时用）**：
+
+1. 找不到某个类名的来源 ⇒ 先按上面三层分类，再去对应层 grep；**别只 grep 插件包**
+   （2026-11-12 就是只查了插件包，断言「侧栏没有归档标记」，而 `_archived` 一直在核心 sidebar 的 CSS Module 里）；
+2. 想知道「某个样式为什么是这个值」⇒ 先分清它是**构建期生成**（类名/URL 重写）还是**运行期条件**（如引用 chip 仅在被裁断时弹窗）；
+3. `style[data-plugin-css]` 里能直接读到该包编译后的全部 CSS —— 这是查「插件到底写了什么样式」最快的一手材料。
 ## ⚠️ 锚点从哪来（2026-09-11 查证：**更正本稿初版的错误标注**）
 
 初版把下列属性标为「全局属性 / 上游」——**错**。它们**全部由插件产出，与 dsh 核心无关**：
@@ -335,3 +373,73 @@ if (conversationHeader !== null) { … mark(titleCluster, "session-title-cluster
   （本例：`inventory.total`），不能靠「YAML 解析通过」或「插件不报错」判定迁移成功。
 
 提交：`fe71eda`（home 仓）。草稿纸 id=1185。
+
+---
+
+## 📌 补记 2026-11-12：五个新锚点（本轮实测确认）+ 取证法教训
+
+> 本轮做 navia 的「引用配色 / 归档压暗 / 语义红绿 / 语法高亮 / measure 收窄」，逐个锚点的稳定性与出处如下。
+> **判据统一**：属性（`data-*`）视为稳定；CSS Modules 类名**必须**用 `[class*="_局部名"]` 子串匹配（哈希前缀随构建变）。
+
+| 锚点 | 稳定性 | 出处（权威在哪） | 依赖它的规则 |
+|---|---|---|---|
+| `data-quote-preview` / `data-quote-preview-text` | 稳定属性（JSX 里写死） | 官方包 `packages/client/ui-primitives/src/QuotePreview.tsx` + `packages/session/message-quotes/src/client/*` | 引用橄榄黄 `#cdd68d`；「未被裁断也弹浮层」的补丁 |
+| `[class*="_archived"]`（挂在侧栏行上，与 `_sessionRow` 并存） | CSS Module 类名 ⇒ **必须子串匹配** | 官方 sidebar 的 CSS Module；依据：导出 HTML 里官方规则 `.sessionRow._archived .title{color:var(--dsw-alias-label-caption)}`，实测 117 行中 4 行带该类 | 归档会话压暗（`opacity: .5` / hover `.85`） |
+| `data-peak="off"` / `data-peak="on"`（徽章，含 `data-dsh-part="peak-status"`） | 稳定属性 | 插件 `@linxin666/dsh-usage` 的用量卡（`data-dsh-plugin="usage"`） | 空闲绿 `#0b6b34` / 高峰红 `#b42318`（浅底专用；官方 token 是暗主题亮色） |
+| `data-text-interaction-source`（正文 markdown 容器） | 稳定属性（官方语义属性） | 官方 `ui-conversation`/`ui-primitives` 渲染正文时打上；实测 12 处/页 | **measure / 表格 / 行高一律锚它**，不能锚 `data-chat-flow`（后者也包住「已编辑 N 个文件」卡片 ⇒ 卡片内 `ul` 被居中，左半边空一块） |
+| `data-changed-files="true"` + 卡内 `_added` / `_deleted` / `_code_` / `_markdown_` / `_folder_` | 属性稳定；类名子串 | 官方 `@deepseek-ai/dsh-client-ui-deliverables`（导出 HTML 里的 `_2ekOaG_*` / `_icon_1wejo_*`） | 增删行数绿红；kind 图标着色（可选，未采用） |
+
+### ⚠️ 本轮踩的两个取证坑（写下来免得重犯）
+
+1. **导出 HTML 里皮肤 CSS 可能根本没加载**：皮肤的 `<link>` 指向**带哈希后缀**的存档名（`…_files/patches_7nr1.css`），
+   而 `_files` 里实际叫 `patches` ⇒ 404 静默。
+2. **`<html data-dsh-skin="…">` 会在应用水合后消失** ⇒ 注入的 `html[data-dsh-skin="navia"] …` 一条都不匹配。
+
+⇒ 验「皮肤级」效果时：把 `transformSkinCss()` 的输出**内联注入** `<style>`，并在探针脚本里先
+`document.documentElement.setAttribute("data-dsh-skin","navia")` 再量；**或干脆用最小复现页**（十几行 HTML + 几条规则）。
+
+再补一条行为坑（不是锚点但同属「静默」）：
+
+- `QuotePreview` 的 HoverCard **只在 `source.scrollWidth > source.clientWidth`（被省略号裁断）时才挂载**；
+  短引文悬停什么都不弹是**设计行为**，不是「查不到引用内容」（引用根本没有结构化数据，弹窗内容 = 引文本身）。
+
+---
+
+## 📌 补记 2026-11-20：header 加 `backdrop-filter` 会「扣住」就地下拉（发灰 + 点不到）
+
+**现象**：会话头「更多操作」菜单里，「复制会话为 Markdown」正常，第二三行
+（下载 Session 日志 / 反馈）发灰、点不动；点下去只把菜单关掉，没有别的反应。
+**这不是禁用态**——存档 DOM 里三个 `role=menuitem` 都没有 `disabled` / `aria-disabled`。
+
+**机制**：navia 曾给 `<header>` 加 `backdrop-filter: blur(16px)`。`backdrop-filter`
+会让元素**成为层叠上下文** ⇒ 下拉菜单自己的 `position:absolute; z-index:100`
+（官方 `Menu.module.css` 的 `.list`）被关进 header 内部，不能再跟 `.D2JaSq_body` 比层级；
+header 是**非定位的在流元素**，按树序先画 ⇒ **跨过 header 下沿的那半个菜单被消息区盖住**：
+视觉上被压暗（皮肤 `[data-dsh-part="scrollport"]` 与 `[data-chat-flow]` 各 64%，叠起来 ≈ 0.87），
+交互上收不到 `pointerdown`（点击落到消息区 ⇒ 触发菜单的「点外面关闭」，表现成"点不了"）。
+
+**取证三件套（方法可复用）**：
+
+1. **像素定量**：同一张截图里，第一行文字最亮像素 `rgb(242,232,213)`（= `#f2e8d5` 满色），
+   第二三行只有 `rgb(52,48,40)`；逐行 max-luminance 剖面的突变点正好落在 **y=109 那条通栏细线**
+   —— 即 header 的 `border-bottom`。**覆盖层边界 = 布局边界**，不是菜单自己的边界。
+2. **DOM 祖先链**：菜单是**就地**渲染（非 portal）：
+   `div.D2JaSq_root > [data-slot=conversation.header] > header.D2JaSq_header > … > div._surface._list`
+   —— 所以 header 的层叠性质会原封不动传染给它。
+3. **官方 CSS 对照**：`.D2JaSq_header` 自身**没有** position / z-index / filter
+   ⇒ 就地下拉能浮起来，全靠「header 不构成层叠上下文」这一条隐含前提。
+
+**铁律**：`header` 上（`[data-slot="conversation.header"] header`）**禁止**出现
+`backdrop-filter` / `filter` / `opacity<1` / `transform` / `contain` / `will-change`
+——任何一个都会重建层叠上下文，bug 立刻复现，且**影响 header 里所有就地下拉**
+（拆分按钮的下拉同样中招），不只是 session log 那一个。
+毛玻璃要加，只能加在不包住下拉的容器上。
+
+**「抬 z-index 保住 blur」是假解法**：header 一旦浮到消息层之上，它背后只剩壁纸，
+blur 根本看不出来；反而会把满高的列宽手柄（`.widthHandle`，`z-index:0`）在 header 那几十 px 里盖住。
+
+**改动落点**：`skins/navia/patches.css`（原 `:213`，现 `:279` 附近）删掉 `backdrop-filter` 一行，
+保留 `background` + `border-radius`；改动前快照：`草稿纸与垃圾桶/patches.css.before-20261120-154913`。
+服务端 `/api/skin-center/v2/skins/<id>/patches` 是 `cache-control: no-store` ⇒ **F5 即生效**，不必重启实例。
+
+**回滚**：把快照 cp 回去即可（或把那一行加回来——但加回来就等于把这个 bug 装回去）。

@@ -187,3 +187,33 @@ git ls-files -z | xargs -0 du -h | sort -rh | head -3        # 最大文件应 <
 
 另一条：`git add -A` 之前先 `git status --short` **逐行读**，untracked 里出现涉密文件名就该当场停手。
 这次两处都是复核阶段抓到的，但如果那天不复核，就是静默泄露。
+
+## 导出器不再 rmtree：改成「白名单受管文件」删除（2026-11-12）
+
+**踩到的坑**：`tools/export-to-sandrone.py` 的 `--apply` 开头是 `shutil.rmtree(DST)` —— 重建整个包目录。
+于是每次导出都顺手删掉 `packages/dsh-sandrone-ui-patches/README.md`（那是不归脚本管的手写资产），
+连续两次发布都是手动 `git checkout --` 恢复的。
+
+**根因**：问题出在「重建目录」，而不是「覆盖文件」。只要目录是重建的，目录里任何非脚本资产都保不住。
+
+**改法**：
+
+1. 删掉 `rmtree`，改成**只删 `INCLUDE` 白名单里的受管文件**（当前 7 个：`package.json`、
+   `cordis.patch.yml`、`lib/client.js`、`lib/index.js`、两个字体 woff2、`LICENSE-SourceSerif4.md`）；
+2. 白名单之外的文件**一律不动**（README / docs / bench / 别人塞进来的东西都保住）；
+3. 越界保护：删除前用 `os.path.commonpath` 断言目标在 `dst` 之内，否则直接 `SystemExit`；
+4. 清空目录只往 `dst` 之内回退，不越界；
+5. 新增 `--dst-root`（默认仍是生产路径），测试可以指到临时目录，不用拿生产仓试刀；
+6. 顺手去掉已不用的 `import shutil`，把 `DST` 常量降级成注释（路径现在在 `main()` 里按 `--dst-root` 现算）。
+
+**验证**（临时目标里预置 `README.md` + `docs.md` + 一个旧 `lib/client.js`）：
+
+```
+清理受管文件 1 个（白名单外的一律保留）
+✓ 已写入 …/packages/dsh-sandrone-ui-patches
+✓ 无旧名残留     ✓ lib/client.js     ✓ lib/index.js
+结果：README.md ✓ 仍在   docs.md ✓ 仍在   lib/client.js ✓ 已更新
+```
+
+**教训**：凡是「重建式」导出/同步，先问一句「这个目录里有没有不归我管的东西」；
+有就改成「摘除受管文件 + 就地覆盖」，别 rmtree。

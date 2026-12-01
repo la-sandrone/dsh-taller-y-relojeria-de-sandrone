@@ -88,7 +88,7 @@ DSH_RELAY_PROXY = "http://127.0.0.1:8999"
 #
 [provider_egress]
 # 直连 + 强制 IPv4（现役）：
-"opencode.ai" = { egress = "direct", ipv4 = true }
+#"opencode.ai" = { egress = "direct", ipv4 = false }
 # 改走代理时，把上面那行换成下面这行（不要两行同时留：TOML 不允许重复键）：
 #"opencode.ai" = { egress = "proxy", url = "http://127.0.0.1:8999", ipv4 = true }
 "api.deepseek.com" = { egress = "direct", ipv4 = true }

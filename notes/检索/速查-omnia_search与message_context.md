@@ -1,6 +1,6 @@
-# 速查：search_OMNIA 与 message_context
+# 速查：omnia_search 与 message_context
 
-文件名: 用户笔记/检索/速查-search_OMNIA与message_context.md
+文件名: 用户笔记/检索/速查-omnia_search与message_context.md
 摘要: 两个新工具的照抄式用法。目标读者是「要在一堆历史素材里找一句话」的场景
       （写长篇小说 / 设定集 / 世界观）。原理与实测见 `MariaDB-CJK全文检索-落地.md` 第十一节。
 
@@ -10,19 +10,19 @@
 
 | 工具 | 干什么 | 什么时候用 |
 |---|---|---|
-| `search_OMNIA` | 一次搜完 **草稿纸 + 会话正文 + 压缩摘要**（向量/FULLTEXT/LIKE 三路） | 不知道东西落在哪，先定位 |
+| `omnia_search` | 一次搜完 **草稿纸 + 会话正文 + 压缩摘要**（向量/FULLTEXT/LIKE 三路） | 不知道东西落在哪，先定位 |
 | `message_context` | 按 guid 展开某条会话正文的前后文 | 命中会话正文后，看当时怎么定的 |
 | `draftpad_find` | 草稿纸精细检索（clue/keyword/condition/rerank/expand） | 已知在草稿纸，且要精确 |
 | `archive_find` | 只看压缩摘要 | 只想找「被压掉的上文」 |
 
-**先 `search_OMNIA` 定位，再用对应的精细工具深入**——它不替代后者。
+**先 `omnia_search` 定位，再用对应的精细工具深入**——它不替代后者。
 
 ---
 
-## 二、`search_OMNIA`
+## 二、`omnia_search`
 
 ```
-search_OMNIA(query, limit=5, sources="", modes="", per_source_limit=0)
+omnia_search(query, limit=5, sources="", modes="", per_source_limit=0)
 ```
 
 | 参数 | 含义 | 缺省 |
@@ -43,19 +43,19 @@ search_OMNIA(query, limit=5, sources="", modes="", per_source_limit=0)
 
 ```
 # 找某个设定/名词在哪儿出现过
-search_OMNIA("硅钢片 1000K")
+omnia_search("硅钢片 1000K")
 
 # 找一句旧措辞（记得大概，不确定原话）
-search_OMNIA("废热回收 火用")
+omnia_search("废热回收 火用")
 
 # 只搜会话正文（草稿纸里肯定没有的东西）
-search_OMNIA("MALFORMED_RESPONSE", sources="messages")
+omnia_search("MALFORMED_RESPONSE", sources="messages")
 
 # 只要最快的精确匹配（关掉向量和 LIKE）
-search_OMNIA("loadThrough", modes="fulltext")
+omnia_search("loadThrough", modes="fulltext")
 
 # 想多捞一些，别嫌多
-search_OMNIA("月球周期", limit=15)
+omnia_search("月球周期", limit=15)
 ```
 
 ### 返回怎么读
@@ -89,7 +89,7 @@ message_context(guid, before=3, after=3, max_chars=1200)
 
 | 参数 | 含义 | 缺省 |
 |---|---|---|
-| `guid` | `search_OMNIA` 的「会话正文」命中里带（64 位十六进制） | — |
+| `guid` | `omnia_search` 的「会话正文」命中里带（64 位十六进制） | — |
 | `before` / `after` | 前 / 后各取几条（按 line_no 排序的相邻记录） | 3 / 3 |
 | `max_chars` | 每条正文截断字符 | 1200 |
 
@@ -112,7 +112,7 @@ message_context("<guid>", before=2, after=2, max_chars=4000)
 会话 session-caaa597c-… · 目标 L2622 · 取回 7 条（前 3 / 后 3）
 
   L2617 [tool/call/tool-arg] · 2026-10-25 07:51:02
-   {"ids": "1875", "text": "【2026-10-25 09:0x 新增 search_OMNIA…"}
+   {"ids": "1875", "text": "【2026-10-25 09:0x 新增 omnia_search…"}
 ▶ L2622 [assistant/message/text] role=assistant · 2026-10-25 07:51:10
    做完了，而且离线验证通过——…
 ```
