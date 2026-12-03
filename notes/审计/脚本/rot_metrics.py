@@ -305,6 +305,7 @@ def main():
     planning_leaks = []
     recov = []
     weak_hits = []
+    leak_runs = []
     for e in ev:
         if e.get("type") != "assistant/message":
             continue
@@ -315,14 +316,26 @@ def main():
                        if isinstance(b, dict) and b.get("type") == "text")
         if runs_in(reas) or loose_in(reas):
             degen_msgs += 1
-        if runs_in(body) or loose_in(body):
+        body_runs = runs_in(body)
+        if body_runs:
             leak += 1
+            # 记住「正文里的串」在哪：位置比例 + 最长串（12-03 17:47 起，串已经漏进正文了）
+            positions = [m.start() for m in RUN_RE.finditer(body)]
+            leak_runs.append(dict(turn=d.get("turn"), step=d.get("step"), length=len(body),
+                                  max_run=max(body_runs), pos_pct=100 * positions[0] // max(1, len(body))))
         # 第二种泄漏：不是重复串，而是**计划语**跑到正文里（"Let me …" / "Hmm —" / "让我先"）
         # 实测 2026-12-03 11:14 turn 328：正文前 1,096 字正常，随后切进 planning，
         # 并以「Let me run the calc and write.」结束 —— 而工具调用根本没发。
-        m = META_RE.findall(body)
+        m = list(META_RE.finditer(body))
         if m:
-            planning_leaks.append((d.get("turn"), d.get("step"), len(body), len(m), m[:3]))
+            # 位置很关键：末段（81–97%）与中段（55–59%）是两种形态——
+            # 末段是「断头」，中段是「串台后又接上」。tail 就是接上之后还有多少字。
+            planning_leaks.append(dict(
+                turn=d.get("turn"), step=d.get("step"), length=len(body), count=len(m),
+                first_pct=100 * m[0].start() // max(1, len(body)),
+                last_pct=100 * m[-1].start() // max(1, len(body)),
+                tail=len(body) - m[-1].end(),
+                sample=[x.group(0) for x in m[:3]]))
         # 自诊/恢复事件：按块类型分别记，并给出「自诊前/后各有几个重复串」——
         # 只有 reasoning 里的才算「自己识破」，text 里的按泄漏处理。
         for b in (d.get("message") or {}).get("content") or []:
@@ -354,6 +367,7 @@ def main():
     out["degenerate_messages"] = degen_msgs
     out["leak"] = leak
     out["planning_leak"] = planning_leaks
+    out["leak_runs"] = leak_runs
     out["recovery_events"] = recov
     out["recovery_weak"] = weak_hits
 
@@ -431,10 +445,14 @@ def main():
     print("== 阴性检查 ==")
     print("  compaction/summary 里的退化串=%d（0 = 摘要干净，回灌假设不成立）" % sumruns)
     print("  正文漏出（重复串）=%d / %d 条退化消息" % (leak, degen_msgs))
+    for r in out.get("leak_runs") or []:
+        print("    turn %s step %s：正文 %d 字，最长串 %d，位于 %d%%" %
+              (r["turn"], r["step"], r["length"], r["max_run"], r["pos_pct"]))
     if out["planning_leak"]:
-        for turn, step, ln, n, sample in out["planning_leak"]:
-            print("  正文漏出（**计划语**）: turn %s step %s，正文 %d 字，命中 %d 次 %s" %
-                  (turn, step, ln, n, sample))
+        for r in out["planning_leak"]:
+            print("  正文漏出（**计划语**）: turn %s step %s，正文 %d 字，命中 %d 次，位于 %d%%–%d%%，其后还有 %d 字" %
+                  (r["turn"], r["step"], r["length"], r["count"],
+                   r["first_pct"], r["last_pct"], r["tail"]))
     else:
         print("  正文漏出（计划语）: 无")
     if out["recovery_events"]:
