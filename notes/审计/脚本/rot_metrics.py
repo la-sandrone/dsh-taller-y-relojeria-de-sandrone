@@ -15,6 +15,20 @@ CJK = "\u4e00-\u9fff"
 RUN_RE = re.compile(r"([%s])(?:\s*\1){3,}" % CJK)
 # 计划语：正文里出现这些，说明推理通道漏进了答案通道
 META_RE = re.compile(r"\bLet me\b|\bHmm\b|\bI need to\b|让我先|让我想想|我先算")
+# 自诊/恢复：模型自己报告「脑子乱了/文本坏了」并改策略。注意要按块类型分开统计——
+# 出现在 reasoning 里是「自诊」，出现在 text 里更可能是「泄漏」（见 planning_leak）。
+# 自诊/恢复要**两级**，因为实测裸词误报极高：
+#   · 裸 truncated：14 条里 12 条是「工具输出被截断」；
+#   · 裸 let me just write：正常规划语（"let me just write the column…"），占多数；
+#   · 裸 garbled：有时是在说**引文/草稿**有错字（turn 69/85），不一定是自己脑子乱了。
+# 所以只有「自指 + 坏了」的搭配算 strong，其余只记为 weak，供人看。
+RECOVERY_STRONG_RE = re.compile(
+    r"my thinking got\s+(?:truncated|garbled)|"
+    r"thinking got\s+(?:truncated|garbled)|"
+    r"(?:that|this|the)\s+(?:last\s+bit|bit|段|句)[^。\n]{0,24}(?:garbled|乱|坏)|"
+    r"我(?:的)?(?:思考|思路|推理)[^。\n]{0,10}(?:乱|坏|碎|断)",
+    re.I)
+RECOVERY_WEAK_RE = re.compile(r"\bgarbled\b|let me just write", re.I)
 # loose：同一个 1–2 字单元用标点/空白隔开重复（「做。做。做。做。」）——覆盖 10-25/11-03 那两例
 LOOSE_RE = re.compile(r"([%s]{1,2})(?:[。、，！？,.\s]{0,3}\1){3,}" % CJK)
 
@@ -289,6 +303,8 @@ def main():
     leak = 0
     degen_msgs = 0
     planning_leaks = []
+    recov = []
+    weak_hits = []
     for e in ev:
         if e.get("type") != "assistant/message":
             continue
@@ -307,6 +323,24 @@ def main():
         m = META_RE.findall(body)
         if m:
             planning_leaks.append((d.get("turn"), d.get("step"), len(body), len(m), m[:3]))
+        # 自诊/恢复事件：按块类型分别记，并给出「自诊前/后各有几个重复串」——
+        # 只有 reasoning 里的才算「自己识破」，text 里的按泄漏处理。
+        for b in (d.get("message") or {}).get("content") or []:
+            if not isinstance(b, dict) or b.get("type") not in ("reasoning", "text"):
+                continue
+            t = b.get("text") or ""
+            hit = RECOVERY_STRONG_RE.search(t)
+            if hit:
+                before = sum(1 for m2 in RUN_RE.finditer(t[:hit.start()]))
+                after = sum(1 for m2 in RUN_RE.finditer(t[hit.end():]))
+                recov.append(dict(turn=d.get("turn"), step=d.get("step"), block=b.get("type"),
+                                  phrase=hit.group(0)[:40], pos=hit.start(), length=len(t),
+                                  runs_before=before, runs_after=after))
+                continue
+            weak = RECOVERY_WEAK_RE.search(t)
+            if weak:
+                weak_hits.append(dict(turn=d.get("turn"), step=d.get("step"),
+                                      block=b.get("type"), phrase=weak.group(0)))
     # 短行占比：任务相关（写作会话天然多短行），所以看「本会话内相对中位数的倍数」
     ratios = {t: (per[t].get("short", 0) / max(1, per[t].get("lines", 1)))
               for t in per if per[t].get("lines", 0) >= 5}
@@ -320,6 +354,8 @@ def main():
     out["degenerate_messages"] = degen_msgs
     out["leak"] = leak
     out["planning_leak"] = planning_leaks
+    out["recovery_events"] = recov
+    out["recovery_weak"] = weak_hits
 
     ascii_ratio = None
     if onset is not None:
@@ -401,6 +437,19 @@ def main():
                   (turn, step, ln, n, sample))
     else:
         print("  正文漏出（计划语）: 无")
+    if out["recovery_events"]:
+        print("  自诊/恢复事件=%d 条：" % len(out["recovery_events"]))
+        for r in out["recovery_events"]:
+            where = "思考" if r["block"] == "reasoning" else "正文（更像泄漏）"
+            print("    turn %s step %s %s 命中「%s」@%d/%d，前后串数 %d → %d" %
+                  (r["turn"], r["step"], where, r["phrase"], r["pos"], r["length"],
+                   r["runs_before"], r["runs_after"]))
+    else:
+        print("  自诊/恢复事件: 无")
+    if out.get("recovery_weak"):
+        ws = out["recovery_weak"]
+        print("  疑似（弱信号，误报多，只列不判）: %d 条 → %s" %
+              (len(ws), ", ".join("turn %s/%s" % (w["turn"], w["block"][0]) for w in ws[:8])))
     print("  首现 turn 的 ASCII 占比=%s（高 = 英文推理，低 = 中文推理）" %
           ("%.0f%%" % (100 * ascii_ratio) if ascii_ratio is not None else "n/a"))
     print("== 共变量（判不了因果，只能看谁更像）==")
