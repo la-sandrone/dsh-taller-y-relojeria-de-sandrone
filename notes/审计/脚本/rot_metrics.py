@@ -29,6 +29,11 @@ RECOVERY_STRONG_RE = re.compile(
     r"我(?:的)?(?:思考|思路|推理)[^。\n]{0,10}(?:乱|坏|碎|断)",
     re.I)
 RECOVERY_WEAK_RE = re.compile(r"\bgarbled\b|let me just write", re.I)
+# 承诺未执行：一个 turn 的**最后一条**消息里宣告了「我现在就做 X」，却没有任何 tool-call。
+# 实测纯文本精度约 50%：对用户的指示（"直接回复她那封 ok 就行"）、带条件的提议（"如果需要…"）
+# 都会命中 ⇒ 只当**候选**报，判定要人看一眼。
+PROMISE_RE = re.compile(r"我现在|下一件事|接下来我|我这就|让我(?:先|来)?|我去|我先把|Let me\b", re.I)
+COND_RE = re.compile(r"如果|要是|需要的话|要不要|还是|你只要|你看|或者你|等你")
 # loose：同一个 1–2 字单元用标点/空白隔开重复（「做。做。做。做。」）——覆盖 10-25/11-03 那两例
 LOOSE_RE = re.compile(r"([%s]{1,2})(?:[。、，！？,.\s]{0,3}\1){3,}" % CJK)
 
@@ -306,6 +311,23 @@ def main():
     recov = []
     weak_hits = []
     leak_runs = []
+    promise_cand = []
+    by_turn = {}
+    for e in ev:
+        if e.get("type") != "assistant/message":
+            continue
+        d = e.get("data") or {}
+        by_turn.setdefault(d.get("turn"), []).append(e)
+    for turn, ms in by_turn.items():
+        ms.sort(key=lambda x: (x.get("data") or {}).get("step") or 0)
+        blocks = ((ms[-1].get("data") or {}).get("message") or {}).get("content") or []
+        if any(isinstance(b, dict) and b.get("type") == "tool-call" for b in blocks):
+            continue
+        body = "".join(b.get("text") or "" for b in blocks
+                       if isinstance(b, dict) and b.get("type") == "text")
+        tail = body[-200:]
+        if PROMISE_RE.search(tail) and not COND_RE.search(tail) and "？" not in tail and "?" not in tail:
+            promise_cand.append(dict(turn=turn, tail=tail[-80:].replace(chr(10), " ")))
     for e in ev:
         if e.get("type") != "assistant/message":
             continue
@@ -370,6 +392,7 @@ def main():
     out["leak_runs"] = leak_runs
     out["recovery_events"] = recov
     out["recovery_weak"] = weak_hits
+    out["promise_no_action"] = promise_cand
 
     ascii_ratio = None
     if onset is not None:
@@ -464,6 +487,10 @@ def main():
                    r["runs_before"], r["runs_after"]))
     else:
         print("  自诊/恢复事件: 无")
+    pc = out.get("promise_no_action") or []
+    print("  承诺未执行候选=%d（纯文本精度约 50%%，须人判：是无条件宣告，还是对用户的指示/带条件的提议）" % len(pc))
+    for r in pc[:6]:
+        print("    turn %s …%s" % (r["turn"], r["tail"]))
     if out.get("recovery_weak"):
         ws = out["recovery_weak"]
         print("  疑似（弱信号，误报多，只列不判）: %d 条 → %s" %
