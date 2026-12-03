@@ -13,6 +13,8 @@ import json, re, sys, os, glob, subprocess, datetime, statistics
 CJK = "\u4e00-\u9fff"
 # tight：同一个汉字紧挨着重复（「而 而 而 而」）——容忍空白
 RUN_RE = re.compile(r"([%s])(?:\s*\1){3,}" % CJK)
+# 计划语：正文里出现这些，说明推理通道漏进了答案通道
+META_RE = re.compile(r"\bLet me\b|\bHmm\b|\bI need to\b|让我先|让我想想|我先算")
 # loose：同一个 1–2 字单元用标点/空白隔开重复（「做。做。做。做。」）——覆盖 10-25/11-03 那两例
 LOOSE_RE = re.compile(r"([%s]{1,2})(?:[。、，！？,.\s]{0,3}\1){3,}" % CJK)
 
@@ -286,6 +288,7 @@ def main():
     # 注意盲区：落单一次的仪式词（11-03 那 2/944「写。」「做。」）抓不到，需要按词表另扫。
     leak = 0
     degen_msgs = 0
+    planning_leaks = []
     for e in ev:
         if e.get("type") != "assistant/message":
             continue
@@ -298,6 +301,12 @@ def main():
             degen_msgs += 1
         if runs_in(body) or loose_in(body):
             leak += 1
+        # 第二种泄漏：不是重复串，而是**计划语**跑到正文里（"Let me …" / "Hmm —" / "让我先"）
+        # 实测 2026-12-03 11:14 turn 328：正文前 1,096 字正常，随后切进 planning，
+        # 并以「Let me run the calc and write.」结束 —— 而工具调用根本没发。
+        m = META_RE.findall(body)
+        if m:
+            planning_leaks.append((d.get("turn"), d.get("step"), len(body), len(m), m[:3]))
     # 短行占比：任务相关（写作会话天然多短行），所以看「本会话内相对中位数的倍数」
     ratios = {t: (per[t].get("short", 0) / max(1, per[t].get("lines", 1)))
               for t in per if per[t].get("lines", 0) >= 5}
@@ -310,6 +319,7 @@ def main():
     out["loose_max"] = max([p.get("loose_top", 0) for p in per.values()] or [0])
     out["degenerate_messages"] = degen_msgs
     out["leak"] = leak
+    out["planning_leak"] = planning_leaks
 
     ascii_ratio = None
     if onset is not None:
@@ -384,7 +394,13 @@ def main():
     print("  llm/retry=%d" % out["retries"])
     print("== 阴性检查 ==")
     print("  compaction/summary 里的退化串=%d（0 = 摘要干净，回灌假设不成立）" % sumruns)
-    print("  正文漏出=%d / %d 条退化消息" % (leak, degen_msgs))
+    print("  正文漏出（重复串）=%d / %d 条退化消息" % (leak, degen_msgs))
+    if out["planning_leak"]:
+        for turn, step, ln, n, sample in out["planning_leak"]:
+            print("  正文漏出（**计划语**）: turn %s step %s，正文 %d 字，命中 %d 次 %s" %
+                  (turn, step, ln, n, sample))
+    else:
+        print("  正文漏出（计划语）: 无")
     print("  首现 turn 的 ASCII 占比=%s（高 = 英文推理，低 = 中文推理）" %
           ("%.0f%%" % (100 * ascii_ratio) if ascii_ratio is not None else "n/a"))
     print("== 共变量（判不了因果，只能看谁更像）==")
