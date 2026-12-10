@@ -312,6 +312,7 @@ def main():
     weak_hits = []
     leak_runs = []
     promise_cand = []
+    empty_steps = []
     by_turn = {}
     for e in ev:
         if e.get("type") != "assistant/message":
@@ -321,6 +322,11 @@ def main():
     for turn, ms in by_turn.items():
         ms.sort(key=lambda x: (x.get("data") or {}).get("step") or 0)
         blocks = ((ms[-1].get("data") or {}).get("message") or {}).get("content") or []
+        # 收尾步只有 reasoning：没有 text 也没有 tool-call ⇒ 用户看到"思考在动、正文不出"
+        # （2026-12-10 turn 587：5 次重试全这样，最后 turn/end 报 EMPTY_RESPONSE）
+        kinds = {b.get("type") for b in blocks if isinstance(b, dict)}
+        if "reasoning" in kinds and "text" not in kinds and "tool-call" not in kinds:
+            empty_steps.append(turn)
         if any(isinstance(b, dict) and b.get("type") == "tool-call" for b in blocks):
             continue
         body = "".join(b.get("text") or "" for b in blocks
@@ -393,6 +399,16 @@ def main():
     out["recovery_events"] = recov
     out["recovery_weak"] = weak_hits
     out["promise_no_action"] = promise_cand
+    out["empty_steps"] = sorted(empty_steps)
+    errs = {}
+    for e in ev:
+        if e.get("type") != "turn/end":
+            continue
+        r = (e.get("data") or {}).get("reason") or {}
+        if r.get("kind") == "error":
+            code = (r.get("error") or {}).get("code") or "?"
+            errs[code] = errs.get(code, 0) + 1
+    out["error_turns"] = errs
 
     ascii_ratio = None
     if onset is not None:
@@ -487,6 +503,11 @@ def main():
                    r["runs_before"], r["runs_after"]))
     else:
         print("  自诊/恢复事件: 无")
+    es = out.get("empty_steps") or []
+    print("  收尾步只有 reasoning 的 turn=%d%s" %
+          (len(es), ("：" + ", ".join(str(x) for x in es[:12])) if es else ""))
+    if out.get("error_turns"):
+        print("  turn/end 错误分布: " + ", ".join("%s=%d" % kv for kv in sorted(out["error_turns"].items())))
     pc = out.get("promise_no_action") or []
     print("  承诺未执行候选=%d（纯文本精度约 50%%，须人判：是无条件宣告，还是对用户的指示/带条件的提议）" % len(pc))
     for r in pc[:6]:
