@@ -141,15 +141,67 @@ def die(msg: str, code: int = EXIT_REFUSE) -> NoReturn:
     raise SystemExit(code)
 
 
-def _emit(chunk: bytes, log) -> None:
-    """一块 host 输出 → 终端与日志各一份，两边都立刻 flush。
+# ── host 输出着色（2026-12-06）──────────────────────────────────────────
+#  铁律：**着色只作用于终端，日志永远是纯文本**。token、退出码、报错原文都要靠
+#  web.log 去 grep，一旦写进 ANSI 转义序列，那些流程全部报废。
+#  关闭方式：输出不是 tty（管道/重定向）时自动关闭；设 NO_COLOR=1 强制关闭。
+_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR", "") == ""
+_RST, _DIM = "\x1b[0m", "\x1b[2m"
+_RED, _YEL, _GRN, _CYN, _MAG, _BLU = (
+    "\x1b[31m", "\x1b[33m", "\x1b[32m", "\x1b[36m", "\x1b[35m", "\x1b[34m",
+)
+_TS = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[,.]\d{3}) ")
+_LEVEL = re.compile(r"\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL|FATAL)\]")
+_LEVEL_COLOR = {"TRACE": _DIM, "DEBUG": _DIM, "INFO": _CYN,
+                "WARN": _YEL, "WARNING": _YEL, "ERROR": _RED,
+                "CRITICAL": _RED, "FATAL": _RED}
+_OUT_BUF = ""
 
-    日志必须随时可 grep（token 就靠它取），所以不做任何缓冲。
+
+def _colorize(line: str) -> str:
+    """给一行 host 输出上色。行内已带 ANSI 的原样放过（host 自己可能已上色）。"""
+    if not _COLOR or "\x1b[" in line:
+        return line
+    low = line.lower()
+    if "traceback (most recent call last)" in low:
+        return _RED + line + _RST
+    if re.search(r"\b(error|failed|exception|panic)\b", low):
+        return _RED + line + _RST
+    if re.search(r"\b(warn|warning|deprecated)\b", low):
+        return _YEL + line + _RST
+    if re.search(r"\bdebug\b", low):
+        return _DIM + line + _RST
+    out = line
+    m = _TS.match(out)
+    if m:
+        out = _DIM + m.group(1) + _RST + out[m.end():]
+    lv = _LEVEL.search(out)
+    if lv:
+        out = out.replace(lv.group(0), _LEVEL_COLOR[lv.group(1)] + lv.group(0) + _RST, 1)
+    if re.match(r"\s*\[dsh-[a-z0-9-]+\]", line):
+        out = _MAG + out + _RST
+    return out
+
+
+def _emit(chunk: bytes, log) -> None:
+    """一块 host 输出 → 日志（原样字节）+ 终端（按行着色），两边都立刻 flush。
+
+    日志必须随时可 grep（token 就靠它取），所以不做任何缓冲；
+    终端那份按行缓冲，避免半行被上色截断。
     """
-    sys.stdout.buffer.write(chunk)
-    sys.stdout.buffer.flush()
+    global _OUT_BUF
     log.write(chunk)
     log.flush()
+    if not _COLOR:
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        return
+    _OUT_BUF += chunk.decode("utf-8", "replace")
+    if "\n" not in _OUT_BUF:
+        return
+    *lines, _OUT_BUF = _OUT_BUF.split("\n")
+    sys.stdout.buffer.write("".join(_colorize(ln) + "\n" for ln in lines).encode("utf-8"))
+    sys.stdout.buffer.flush()
 
 
 # ═══════════════════════════════════════════════════════════════════
