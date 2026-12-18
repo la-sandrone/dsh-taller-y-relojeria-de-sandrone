@@ -1,0 +1,31 @@
+# 版本信息说明 · v0.3.0-rc.2
+#
+# 结构与语义定义见同目录的 v0.1.7-rc.2.toml。
+# 文件名必须逐字节等于 原始代码研究/v0.3.0-rc.2 与 当前配置.toml 里的 version。
+#
+# 状态：2026-12-16 新建（窗口日试跑），同日已写进 当前配置.toml 并转正运行。
+#   调查与方案：用户笔记/升级/DSH-下一次升级-作业票.md 的 §14 / §15
+
+version = "v0.3.0-rc.2"
+
+[upstream]
+# 检出 package.json 里的 "version"
+version = "0.3.0-rc.2"
+# 检出 HEAD 上的 git tag（git -C 原始代码研究/v0.3.0-rc.2 describe --tags 实测）
+git_tag = "dsh-v0.3.0-rc.2"
+
+[profile]
+# 该基座的 profile 必须具备的标记：在
+#   <home>/profiles/web/cordis.patch.yml
+# 里【逐字】查找，一个都不能少。
+#
+# 本次用带版本号的真标记，能证到"这一代"；0.2.2 的旧标记仍留在文件里（链式可见）。
+required_markers = ["0.3.0 迁移物（staged-from-0.2.2-rc.1）"]
+
+# ─── 历史 ───────────────────────────────────────────────────────────
+#
+# 2026-12-16  新检出就绪（shallow clone，tag dsh-v0.3.0-rc.2），build 10 gate 全过 243.77s。
+#             补丁四份已按 rc.2 结构 rebase（messages/pi-ai/defer/Markdown）。
+#             全家桶按 home 分开：本 home = web-all 0.4.27 + session-id 0.4.27（peer >=0.3.0-rc.2）。
+#             profile：tool-executor-* → tool-registry-* 改名；lsp/session-query 版本升 0.3.0-rc.2；
+#                     session-info 包迁入 v0.3.0-rc.2 检出。

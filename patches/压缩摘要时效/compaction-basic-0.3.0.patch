@@ -1,0 +1,85 @@
+diff --git a/packages/compaction/compaction-basic/src/region.ts b/packages/compaction/compaction-basic/src/region.ts
+index 6b5ceca6..b3d866c9 100644
+--- a/packages/compaction/compaction-basic/src/region.ts
++++ b/packages/compaction/compaction-basic/src/region.ts
+@@ -413,8 +413,14 @@ async function summarizeCompaction(
+         validateSurfaceRegion(agent.session, prepared.start, prepared.end))
+     }
+   }
++  // Existing Session history read; migration deferred (same as buildSummarizationInput).
++  // oxlint-disable-next-line typescript/no-deprecated
++  const endEvent = agent.session.eventAt(prepared.end)
+   const checkpointMessage = createUserMessage({
+-    content: frameSummary(summaryResult.summary),
++    content: frameSummary(summaryResult.summary, {
++      throughSeq: prepared.end,
++      ...(endEvent === undefined ? {} : { messageTime: endEvent.time }),
++    }),
+     source: compactCheckpointSource(compactionId, sourceCommandId),
+   })
+   // The checkpoint is text-only, so its fixed-heuristic price IS its route
+diff --git a/packages/compaction/compaction-basic/src/summarizer.ts b/packages/compaction/compaction-basic/src/summarizer.ts
+index fa688882..e088a3bb 100644
+--- a/packages/compaction/compaction-basic/src/summarizer.ts
++++ b/packages/compaction/compaction-basic/src/summarizer.ts
+@@ -157,14 +157,44 @@ export async function summarizeWithLlm(
+   }
+ }
+ 
++/** Staleness metadata stamped into a framed checkpoint (patched: 压缩摘要时效). */
++export interface CheckpointMeta {
++  /** Last shadowed seq covered by the summary (inclusive). */
++  readonly throughSeq: number
++  /** Epoch ms of the event at `throughSeq`, when the session still exposes it. */
++  readonly messageTime?: number
++}
++
++/**
++ * Render the staleness line placed between the preamble and the summary body.
++ * @param meta - coverage boundary and the covered message's timestamp.
++ * @returns one line of plain text.
++ */
++function checkpointMetaLine(meta: CheckpointMeta): string {
++  const at = meta.messageTime === undefined
++    ? '未知'
++    : new Date(meta.messageTime).toISOString()
++  return [
++    '<checkpoint-meta>',
++    `本条摘要截止 seq=${meta.throughSeq}，该条消息时间为 ${at}。`,
++    '请立刻运行命令获取当前时间（time-context 给的也不一定对，精度可能只有十分钟）。',
++    '请不要全部当真：状态类断言可能已过期，先与后文和现状核对。',
++    '</checkpoint-meta>',
++  ].join('')
++}
++
+ /**
+  * Wrap raw summary blocks in the durable checkpoint framing.
+  * @param summary - safe text-only model output.
++ * @param meta - optional staleness metadata; when present, a line stating the covered seq and how far to trust it is prepended inside the checkpoint.
+  * @returns content for the synthesized replacement user message.
+  */
+-export function frameSummary(summary: readonly ContentBlock[]): ContentBlock[] {
++export function frameSummary(summary: readonly ContentBlock[], meta?: CheckpointMeta): ContentBlock[] {
++  const head = meta === undefined
++    ? `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}`
++    : `${CHECKPOINT_PREAMBLE}\n\n${checkpointMetaLine(meta)}\n${SUMMARY_OPEN_TAG}`
+   return [
+-    { type: 'text', text: `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}` },
++    { type: 'text', text: head },
+     ...summary,
+     { type: 'text', text: SUMMARY_CLOSE_TAG },
+   ]
+diff --git a/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts b/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts
+index 907f05e1..fa031222 100644
+--- a/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts
++++ b/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts
+@@ -2742,6 +2742,9 @@ describe('route-priced image pressure', () => {
+       thresholdRatio: 0.8,
+       retainTokens: 350,
+     })
++    // PATCH(压缩摘要时效): the framed checkpoint now carries a checkpoint-meta line;
++    // shrink this synthetic summary so the replacement still prices below the shadowed span.
++    compact.summary = [{ type: 'text', text: 's' }]
+ 
+     // The same history stays below the 800-token threshold without pricing.
+     const neutralResult = await compactIfNeeded(service({

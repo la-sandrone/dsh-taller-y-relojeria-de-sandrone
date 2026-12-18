@@ -1,0 +1,72 @@
+# 补丁清单 —— 压缩摘要时效（checkpoint 标出截止 seq 与「别全信」）
+#
+# 这份文件是开机护栏 guard_ui_patches 的输入：tools/dsh-ui-patches.py 按
+# 补丁/*/manifest.toml 逐个处理。
+#
+# ── 为什么要有它 ──────────────────────────────────────────────────
+# 2026-12-16 10:02 的现场（session-ba361090）：第二次压缩的摘要开头写「任务背景与当前状态：
+# 现役 v0.2.2-rc.1 未动……切正尚未做」，而 09:51 已经切到 v0.3.0-rc.2 —— 模型在 09:56 被通知
+# 「已经是新版了」并且在 09:59 自己答过「核验结论：升级成功」。
+# 那些新消息没被压掉、仍在上下文里；旧摘要却以现在时自称「当前状态」，还被 checkpoint 包装
+# 当成 established background ⇒ 同一上下文里两套互相矛盾的状态。
+# 见 用户笔记/审计/材料/现场快照-20261216-session-ba361090-压缩摘要陈旧.md
+#
+# ── 改法 ─────────────────────────────────────────────────────────
+# 在 frameSummary 的 checkpoint 头部（preamble 与 <compacted-summary> 之间）插入一行
+# <checkpoint-meta>：
+#   本条摘要截止 seq=XX，该条消息时间为 XXX。
+#   请立刻运行命令获取当前时间（time-context 给的也不一定对，精度可能只有十分钟）。
+#   请不要全部当真：状态类断言可能已过期，先与后文和现状核对。
+#
+# seq 与时间取自 frameSummary 的第二个参数 CheckpointMeta：
+#   throughSeq = prepared.end（被压区间最后一个 surface seq）
+#   messageTime = agent.session.eventAt(prepared.end).time（同 buildSummarizationInput 里
+#                 已有的历史读法，带同样的 oxlint-disable 注释；读不到则显示「未知」）
+#
+# 为什么不注入「当前时间」：time-context 插件本身是 10 分钟最小间隔的静态读数，
+# 把时间写死进 checkpoint 更会过期 —— 所以让模型自己跑命令取。
+
+[patch]
+name = "压缩摘要时效（checkpoint 标出截止 seq + 不要全信 + 别信 time-context）"
+slug = "压缩摘要时效"
+doc = "dsh-compaction-checkpoint-meta.md"
+why = "压缩摘要把被压区间的旧状态用现在时写成「当前状态」并被 checkpoint 包装当 established background；模型已经被告知新状态，仍被旧摘要带偏（2026-12-16 session-ba361090）"
+
+[[target]]
+file = "packages/compaction/compaction-basic/src/summarizer.ts"
+patch = "compaction-basic-0.3.0.patch"
+applied_marker = "本条摘要截止 seq="
+
+# 上游漂移断言：只断言补丁不改变的结构（打补丁前后都成立）
+[verify]
+must_contain = [
+  { file = "packages/compaction/compaction-basic/src/summarizer.ts", text = "const CHECKPOINT_PREAMBLE =" },
+  { file = "packages/compaction/compaction-basic/src/summarizer.ts", text = "export function frameSummary(" },
+  { file = "packages/compaction/compaction-basic/src/summarizer.ts", text = "<compacted-summary>" },
+  { file = "packages/compaction/compaction-basic/src/region.ts", text = "frameSummary(summaryResult.summary" },
+  { file = "packages/compaction/compaction-basic/src/region.ts", text = "compactCheckpointSource(compactionId, sourceCommandId)" },
+]
+must_match = [
+  { file = "packages/compaction/compaction-basic/src/summarizer.ts", regex = "const CHECKPOINT_PREAMBLE\\s*=" },
+]
+
+# 构建：运行时装的是 lib/，只改 src 不重建 = 看着改了其实没生效
+# ⚠️ 本机 tsc -b tsconfig.host.json 曾 OOM（默认堆 4G 不够）⇒ 显式给 8G
+[build]
+artifact = "packages/compaction/compaction-basic/lib/index.js"
+run = [
+  "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc -b tsconfig.host.json",
+  "node ./node_modules/tsdown/dist/run.mjs --config-loader native --env.DSH_BUILD_FACE host --filter @deepseek-ai/dsh-compaction-basic",
+]
+
+[on_drift]
+hint = """
+上游改了上面那几项之一 ⇒ 不要盲目重打：
+  1. 先在 packages/compaction/compaction-basic/src/summarizer.ts 找 frameSummary 与
+     CHECKPOINT_PREAMBLE；若它们已被改名/签改，本补丁需重做；
+  2. 若上游自己给 checkpoint 加了时效/元信息，先读它写了什么，再决定是否删掉本目录；
+  3. 重新生成 patch：
+     git -C 原始代码研究/<版本> diff -- <那三个文件> > compaction-basic-0.3.0.patch
+  4. 重打后回读：lib/index.js 里 grep 到「本条摘要截止 seq=」；本包测试全过；
+     真机重启后让一次压缩发生，看 checkpoint 里出现 <checkpoint-meta>。
+"""
